@@ -1,6 +1,7 @@
 package az.iptv.fplayer.ui.screen
 
 import android.app.Activity
+import android.os.SystemClock
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -71,11 +72,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import az.iptv.fplayer.data.model.Channel
 import az.iptv.fplayer.data.model.ChannelContentType
 import az.iptv.fplayer.data.model.ProgramInfo
+import az.iptv.fplayer.data.model.watchHistoryKey
 import az.iptv.fplayer.data.preferences.PlaylistProfile
 import az.iptv.fplayer.player.AudioDecoderMode
 import az.iptv.fplayer.player.ExoPlayerEngine
@@ -84,6 +89,9 @@ import az.iptv.fplayer.player.MediaTrackOption
 import az.iptv.fplayer.player.MediaTracks
 import az.iptv.fplayer.player.PlaybackSettings
 import az.iptv.fplayer.player.PlaybackState
+import az.iptv.fplayer.player.PlaybackHealth
+import az.iptv.fplayer.player.PlaybackRetryPolicy
+import az.iptv.fplayer.player.PlaybackWatchdog
 import az.iptv.fplayer.player.PlayerEngine
 import az.iptv.fplayer.player.PlayerEventListener
 import az.iptv.fplayer.player.VideoInfo
@@ -100,20 +108,10 @@ import az.iptv.fplayer.viewmodel.resolveZapChannels
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.absoluteValue
 
-// Yayımın açılması üçün gözləmə və təkrar cəhd limitləri.
-// Bu limitlər "boş gözləmə" ölçüsüdür: yükləmə irəlilədiyi müddətdə sayğac sıfırlanır,
-// yəni yavaş açılan (amma işləyən) kanal vaxtından əvvəl kəsilmir.
-private const val PLAYBACK_IDLE_TIMEOUT_MS = 7_000L
-private const val PLAYBACK_STALL_TIMEOUT_MS = 10_000L
-// İrəliləyiş davam etsə belə bir cəhdin ümumi həddi
-private const val PLAYBACK_ATTEMPT_LIMIT_MS = 26_000L
 // İrəliləyiş sayğacının yoxlanma addımı
 private const val PLAYBACK_PROGRESS_POLL_MS = 500L
-private const val PLAYBACK_RETRY_DELAY_MS = 700L
-private const val MAX_PLAYBACK_ATTEMPTS = 5
 // Ardıcıl zap zamanı hər düymə basılışında serverə yeni bağlantı açılmasın deyə
 // qısa fasilə saxlanılır; fasilə bitmədən növbəti kanal seçilsə, cəhd ləğv olunur.
 private const val ZAP_SETTLE_DELAY_MS = 420L
@@ -138,6 +136,7 @@ fun PlayerScreen(
     vm: PlayerViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val groups by vm.groups.collectAsState()
     val currentChannel by vm.currentChannel.collectAsState()
     val playbackState by vm.playbackState.collectAsState()
@@ -159,6 +158,11 @@ fun PlayerScreen(
     val showFps by vm.showFps.collectAsState()
     val playlists by vm.playlists.collectAsState()
     val activePlaylist by vm.activePlaylist.collectAsState()
+    val watchHistory by vm.watchHistory.collectAsState()
+    val vodQuery by vm.vodQuery.collectAsState()
+    val vodRows by vm.vodRows.collectAsState()
+    val selectedSeries by vm.selectedSeries.collectAsState()
+    val seriesLoadState by vm.seriesLoadState.collectAsState()
     val recentChannels by vm.recentChannels.collectAsState()
     val channelPrograms by vm.channelPrograms.collectAsState()
     val language by vm.appLanguage.collectAsState()
@@ -185,6 +189,12 @@ fun PlayerScreen(
     val engine: PlayerEngine = remember(playbackSettings, context) {
         ExoPlayerEngine(context, playbackSettings)
     }
+    var playingItem by remember(engine) { mutableStateOf<Pair<String, Channel>?>(null) }
+    fun saveCurrentPlayback(ended: Boolean = false) {
+        playingItem?.let { (playlistId, channel) ->
+            vm.recordWatchProgress(playlistId, channel, engine.playbackProgress(), ended)
+        }
+    }
 
     DisposableEffect(engine) {
         engine.setEventListener(object : PlayerEventListener {
@@ -194,7 +204,10 @@ fun PlayerScreen(
                 mediaTracks = tracks
             }
         })
-        onDispose { engine.release() }
+        onDispose {
+            saveCurrentPlayback()
+            engine.release()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -208,47 +221,72 @@ fun PlayerScreen(
     // Əvvəlki quruluşda təkrar cəhd `playbackState` dəyişməsindən asılı idi;
     // StateFlow eyni dəyəri (məsələn təkrar Buffering) buraxmadığı üçün ikinci
     // cəhddən sonra proses susurdu və kanal həmişəlik qara ekranda qalırdı.
-    LaunchedEffect(engine, playbackUrl, playRequestNonce, playbackReady) {
+    LaunchedEffect(engine, playbackUrl, playRequestNonce, playbackReady, lifecycleOwner, activePlaylist?.id) {
         if (!playbackReady) return@LaunchedEffect
         val url = playbackUrl ?: return@LaunchedEffect
+        val playingChannel = currentChannel ?: return@LaunchedEffect
+        val playlistId = activePlaylist?.id ?: return@LaunchedEffect
         val channelKey = currentChannel?.stableKey
         val isLiveChannel = currentChannel?.contentType == ChannelContentType.TV
         val alternateUrl = alternateStreamUrl(url)
         channelOffKey = null
-        var attempt = 0
-        // Format dəyişimi (.ts <-> .m3u8) yalnız serverin qəti xətasından sonra
-        // sınanır. Əvvəllər hər ikinci cəhd avtomatik alternativ formata keçirdi;
-        // server yalnız bir formatı verəndə bu, cəhdlərin yarısını boşa çıxarır və
-        // yavaş açılan işlək kanal limit dolduğu üçün heç vaxt oxunmurdu.
-        var useAlternate = false
-        var alternateTried = false
-        while (true) {
-            val attemptUrl = if (useAlternate && alternateUrl != null) alternateUrl else url
-            vm.onVideoInfoChanged(VideoInfo())
-            // Köhnə axın dərhal bağlanır: bir bağlantı limitli Xtream serverləri
-            // əvvəlki sessiya qapanmadan yeni tələbi rədd edir (ardıcıl zap problemi).
-            engine.stop()
-            // Bu gözləmə eyni zamanda zap "debounce"udur: düymə ardıcıl basılanda
-            // korutin ləğv olunur və serverə artıq bağlantı açılmır.
-            delay(if (attempt == 0) ZAP_SETTLE_DELAY_MS else PLAYBACK_RETRY_DELAY_MS * attempt)
-            // Cəhdin öz başlanğıc vəziyyəti: əvvəlki cəhddən qalan "Playing"/"Error"
-            // dəyəri gözləmə məntiqinə qarışmasın deyə hər dəfə sıfırlanır.
-            vm.onPlaybackStateChanged(PlaybackState.Buffering)
-            engine.play(attemptUrl)
-            val outcome = awaitPlaybackFailure(vm.playbackState, engine)
-            // Film/serial sona çatıbsa təkrar başlatmırıq; canlı yayımda isə
-            // axının kəsilməsi deməkdir və yenidən cəhd edilir
-            if (outcome == PlaybackOutcome.ENDED && !isLiveChannel) return@LaunchedEffect
-            attempt += 1
-            if (attempt > MAX_PLAYBACK_ATTEMPTS) {
-                channelOffKey = channelKey
+        val retryPolicy = PlaybackRetryPolicy(url, alternateUrl)
+        var settleDelayMs = ZAP_SETTLE_DELAY_MS
+        var resumePositionMs = vm.resumePosition(playlistId, playingChannel)
+        var pausedOnReturn = false
+        var finished = false
+        var mediaEnded = false
+        var resetDecoderOnRetry = false
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (finished) return@repeatOnLifecycle
+            try {
+                while (true) {
+                    vm.onVideoInfoChanged(VideoInfo())
+                    mediaTracks = MediaTracks()
+                    engine.stop()
+                    delay(settleDelayMs)
+                    vm.onPlaybackStateChanged(PlaybackState.Buffering)
+                    if (resetDecoderOnRetry) {
+                        engine.resetAfterStall()
+                        resetDecoderOnRetry = false
+                    }
+                    playingItem = playlistId to playingChannel
+                    engine.play(retryPolicy.url, resumePositionMs)
+                    if (pausedOnReturn) engine.pause()
+                    var lastSaveAt = SystemClock.elapsedRealtime()
+                    val outcome = awaitPlaybackFailure(vm.playbackState, engine, retryPolicy::onHealthyPlayback) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (vm.playbackState.value is PlaybackState.Paused || now - lastSaveAt >= 10_000) {
+                            saveCurrentPlayback()
+                            lastSaveAt = now
+                        }
+                    }
+                    if (outcome == PlaybackHealth.ENDED && !isLiveChannel) {
+                        mediaEnded = true
+                        saveCurrentPlayback(ended = true)
+                        finished = true
+                        return@repeatOnLifecycle
+                    }
+                    if (!isLiveChannel) resumePositionMs = engine.playbackProgress().positionMs
+                    val retryDelay = retryPolicy.retryDelayMs(outcome)
+                    if (retryDelay == null) {
+                        channelOffKey = channelKey
+                        finished = true
+                        return@repeatOnLifecycle
+                    }
+                    resetDecoderOnRetry = outcome == PlaybackHealth.STALLED &&
+                        vm.playbackState.value is PlaybackState.Playing
+                    settleDelayMs = retryDelay
+                }
+            } finally {
+                saveCurrentPlayback(ended = mediaEnded)
+                pausedOnReturn = vm.playbackState.value is PlaybackState.Paused
+                if (!isLiveChannel) {
+                    engine.playbackProgress().positionMs.takeIf { it > 0L }?.let { resumePositionMs = it }
+                }
+                // No playback sockets, decoder work or watchdog retries while the app is in the background.
                 engine.stop()
-                return@LaunchedEffect
             }
-            useAlternate = alternateUrl != null &&
-                !alternateTried &&
-                outcome == PlaybackOutcome.FAILED_ERROR
-            if (useAlternate) alternateTried = true
         }
     }
 
@@ -291,9 +329,12 @@ fun PlayerScreen(
     // OSD açıq olanda dil/subtitr pill-ləri arasında fokus: 0 = dil, 1 = subtitr, -1 = yoxdur
     var osdFocusedTrackOption by remember { mutableIntStateOf(-1) }
     var vodBrowserVisible by remember { mutableStateOf(false) }
+    var vodSearchFocused by remember { mutableStateOf(false) }
+    val vodSearchRequester = remember { FocusRequester() }
     var vodFocusedRow by remember { mutableIntStateOf(0) }
     var vodFocusedCol by remember { mutableIntStateOf(0) }
     val vodRowMemory = remember { mutableMapOf<Int, Int>() }
+    var restoredSeriesFocus by remember { mutableStateOf<String?>(null) }
     var exitPromptVisible by remember { mutableStateOf(false) }
     var exitHintVisible by remember { mutableStateOf(false) }
     var pendingExitOnSelectRelease by remember { mutableStateOf(false) }
@@ -302,6 +343,7 @@ fun PlayerScreen(
     var lastLeftPressAt by remember { mutableStateOf(0L) }
 
     fun closeApp() {
+        saveCurrentPlayback()
         engine.stop()
         (context as? Activity)?.let { activity ->
             activity.finishAndRemoveTask()
@@ -320,10 +362,21 @@ fun PlayerScreen(
     }
 
     fun selectOrRequestAdultPin(channel: Channel) {
-        vm.selectChannel(channel)
+        if (channel.seriesId != null) {
+            vm.openSeries(channel)
+            vodBrowserVisible = true
+            vodFocusedRow = 0
+            vodFocusedCol = 0
+            vm.hideSidebar()
+        } else {
+            saveCurrentPlayback()
+            vm.selectChannel(channel)
+        }
     }
 
     fun openVodBrowser(contentType: ChannelContentType) {
+        vm.closeSeries()
+        vm.setVodQuery("")
         vm.browseContentType(contentType)
         vodFocusedRow = 0
         vodFocusedCol = 0
@@ -338,8 +391,16 @@ fun PlayerScreen(
     }
 
     fun closeVodBrowser() {
+        vm.closeSeries()
+        vm.setVodQuery("")
         vodBrowserVisible = false
         vm.syncContentTypeToCurrent()
+    }
+
+    LaunchedEffect(loadState, currentChannel, availableContentTypes) {
+        if (loadState is LoadState.Success && currentChannel == null && !vodBrowserVisible) {
+            availableContentTypes.firstOrNull { it != ChannelContentType.TV }?.let(::openVodBrowser)
+        }
     }
 
     fun focusCurrentChannelCategory() {
@@ -416,11 +477,28 @@ fun PlayerScreen(
         focusedGroupIndex = focusedGroupIndex.coerceAtMost((guideCategories.size - 1).coerceAtLeast(0))
     }
 
-    LaunchedEffect(vodBrowserVisible, groups) {
+    LaunchedEffect(vodBrowserVisible, vodRows, vodQuery, selectedSeries) {
         if (vodBrowserVisible) {
-            vodFocusedRow = vodFocusedRow.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
-            val rowSize = groups.getOrNull(vodFocusedRow)?.channels?.size ?: 0
+            vodFocusedRow = vodFocusedRow.coerceIn(0, (vodRows.size - 1).coerceAtLeast(0))
+            val rowSize = vodRows.getOrNull(vodFocusedRow)?.channels?.size ?: 0
             vodFocusedCol = vodFocusedCol.coerceIn(0, (rowSize - 1).coerceAtLeast(0))
+        }
+    }
+
+    LaunchedEffect(selectedSeries, vodRows, watchHistory, vodBrowserVisible) {
+        val series = selectedSeries
+        if (series == null) {
+            restoredSeriesFocus = null
+        } else if (vodBrowserVisible && vodQuery.isBlank() && vodRows.isNotEmpty() && restoredSeriesFocus != series.stableKey) {
+            val playlistId = activePlaylist?.id ?: return@LaunchedEffect
+            val latest = vodRows.flatMapIndexed { row, group ->
+                group.channels.mapIndexedNotNull { col, episode ->
+                    watchHistory[watchHistoryKey(playlistId, episode)]?.let { Triple(row, col, it.updatedAtMs) }
+                }
+            }.maxByOrNull { it.third }
+            vodFocusedRow = latest?.first ?: 0
+            vodFocusedCol = latest?.second ?: 0
+            restoredSeriesFocus = series.stableKey
         }
     }
 
@@ -490,15 +568,20 @@ fun PlayerScreen(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val isExitKey = event.key == Key.Back
                 if (vodBrowserVisible) {
-                    val vodRows = groups
+                    // Text input must reach the field/IME instead of being swallowed by TV navigation.
+                    if (vodSearchFocused) return@onPreviewKeyEvent false
                     fun rowSize(row: Int) = vodRows.getOrNull(row)?.channels?.size ?: 0
                     when (event.key) {
                         Key.Back -> {
-                            closeVodBrowser()
+                            if (selectedSeries != null) vm.closeSeries()
+                            else if (vodQuery.isNotBlank()) vm.setVodQuery("")
+                            else closeVodBrowser()
                             true
                         }
                         Key.DirectionUp -> {
-                            if (vodFocusedRow > 0) {
+                            if (vodFocusedRow == 0) {
+                                vodSearchRequester.requestFocus()
+                            } else {
                                 vodRowMemory[vodFocusedRow] = vodFocusedCol
                                 vodFocusedRow -= 1
                                 vodFocusedCol = (vodRowMemory[vodFocusedRow] ?: 0)
@@ -545,6 +628,10 @@ fun PlayerScreen(
                         }
                         Key.Menu -> {
                             openPlaylistMenu()
+                            true
+                        }
+                        Key.Search -> {
+                            vodSearchRequester.requestFocus()
                             true
                         }
                         Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
@@ -979,7 +1066,7 @@ fun PlayerScreen(
             when (previewCategory?.type) {
                 GuideCategoryType.GROUP ->
                     groups.find { it.name == previewCategory.groupName }?.channels ?: emptyList()
-                GuideCategoryType.ALL -> groups.flatMap { it.channels }
+                GuideCategoryType.ALL -> groups.flatMap { it.channels }.distinctBy { it.stableKey }
                 else -> guideChannels
             }
         }
@@ -987,17 +1074,17 @@ fun PlayerScreen(
         LaunchedEffect(selectorVisible, focusedChannelIndex, guideDisplayChannels) {
             if (selectorVisible && guideDisplayChannels.isNotEmpty()) {
                 delay(180)
-                val from = (focusedChannelIndex - 6).coerceAtLeast(0)
-                vm.prefetchPrograms(guideDisplayChannels.drop(from).take(20))
+                val from = (focusedChannelIndex - 6).coerceIn(0, guideDisplayChannels.size)
+                val until = (from + 20).coerceAtMost(guideDisplayChannels.size)
+                vm.prefetchPrograms(guideDisplayChannels.subList(from, until))
             }
         }
         LaunchedEffect(recentOverlayVisible, recentChannels) {
             if (recentOverlayVisible) vm.prefetchPrograms(recentChannels.take(10))
         }
 
-        val startupLoadingVisible = !selectorVisible &&
-            currentChannel == null &&
-            loadState !is LoadState.Error
+        val startupLoadingVisible = !selectorVisible && !vodBrowserVisible &&
+            currentChannel == null && (loadState is LoadState.Idle || loadState is LoadState.Loading)
         // Ayar dəyişəndə mühərrik yenidən qurulur — səth də yenidən bağlanmalıdır
         if (playbackReady) {
             key(engine) { VideoSurface(engine = engine) }
@@ -1119,6 +1206,11 @@ fun PlayerScreen(
             audioLabel = t.audio,
             subtitlesLabel = t.subtitles,
             subtitlesOffLabel = t.off,
+            liveLabel = t.live,
+            playingLabel = t.nowPlaying,
+            pausedLabel = t.paused,
+            bufferingLabel = t.loading,
+            offlineLabel = t.off,
             showFps = showFps && !playbackSettings.tunneledPlayback,
             focusedTrackOption = osdFocusedTrackOption,
             modifier = Modifier
@@ -1128,14 +1220,36 @@ fun PlayerScreen(
 
         if (vodBrowserVisible) {
             VodBrowseOverlay(
-                title = if (selectedContentType == ChannelContentType.SERIES) t.series else t.movies,
-                rows = groups,
+                title = selectedSeries?.name ?: if (selectedContentType == ChannelContentType.SERIES) t.series else t.movies,
+                rows = vodRows,
+                query = vodQuery,
+                onQueryChange = {
+                    vm.setVodQuery(it)
+                    vodRowMemory.clear()
+                    vodFocusedRow = 0
+                    vodFocusedCol = 0
+                },
+                searchLabel = t.searchVod,
+                clearSearchLabel = t.clearSearch,
+                searchFocusRequester = vodSearchRequester,
+                onSearchFocusChanged = { vodSearchFocused = it },
+                onSearchFinished = { focusRequester.requestFocus() },
+                resumeLabel = t.continueWatching,
+                episodesLabel = t.episodes,
+                focusedResumeMs = vodRows.getOrNull(vodFocusedRow)?.channels?.getOrNull(vodFocusedCol)?.let { channel ->
+                    activePlaylist?.id?.let { watchHistory[watchHistoryKey(it, channel)]?.positionMs }
+                } ?: 0L,
                 currentChannel = currentChannel,
                 focusedRow = vodFocusedRow,
                 focusedCol = vodFocusedCol,
                 watchLabel = t.watch,
                 nowPlayingLabel = t.nowPlaying,
-                emptyLabel = t.noInfo,
+                emptyLabel = when {
+                    seriesLoadState is LoadState.Loading -> t.loading
+                    seriesLoadState is LoadState.Error -> "${t.loadFailed} · ${(seriesLoadState as LoadState.Error).message}"
+                    vodQuery.isNotBlank() -> t.noSearchResults
+                    else -> t.noInfo
+                },
                 onChannelClick = {
                     vodBrowserVisible = false
                     selectOrRequestAdultPin(it)
@@ -1602,7 +1716,7 @@ private fun ContentTypeColumn(
 
     LaunchedEffect(focusedIndex, contentTypes.size, playlists.size) {
         if (focusedIndex in 0..refreshIndex) {
-            listState.scrollToItem(maxOf(0, focusedIndex - 4))
+            listState.requestScrollToItem(maxOf(0, focusedIndex - 4))
         }
     }
 
@@ -1733,7 +1847,7 @@ private fun ReceiverCategoryColumn(
                 firstChannelCategoryIndex > 0 -> 2
                 else -> 1
             }
-            listState.scrollToItem(maxOf(0, focusedIndex + headerOffset - 4))
+            listState.requestScrollToItem(maxOf(0, focusedIndex + headerOffset - 4))
         }
     }
 
@@ -1844,9 +1958,9 @@ private fun ReceiverChannelColumn(
     LaunchedEffect(focusedIndex, channels.size, columns) {
         if (focusedIndex in channels.indices) {
             if (columns > 1) {
-                gridState.scrollToItem(maxOf(0, focusedIndex - columns * 2))
+                gridState.requestScrollToItem(maxOf(0, focusedIndex - columns * 2))
             } else {
-                listState.scrollToItem(maxOf(0, focusedIndex - 5))
+                listState.requestScrollToItem(maxOf(0, focusedIndex - 5))
             }
         }
     }
@@ -2347,7 +2461,7 @@ private fun AudioTrackPickerOverlay(
 
     LaunchedEffect(visible, focusedIndex, tracks.size) {
         if (visible && focusedIndex in tracks.indices) {
-            listState.scrollToItem(maxOf(0, focusedIndex - 3))
+            listState.requestScrollToItem(maxOf(0, focusedIndex - 3))
         }
     }
 
@@ -2562,78 +2676,27 @@ private fun wrapIndex(current: Int, delta: Int, size: Int): Int {
     return (current + delta + size) % size
 }
 
-// FAILED_ERROR — serverin/dekoderin qəti xətası (format dəyişməyə dəyər).
-// FAILED_STALL — vaxtında açılmadı və ya yayım dondu (eyni URL ilə təkrar cəhd).
-private enum class PlaybackOutcome { FAILED_ERROR, FAILED_STALL, ENDED }
-
-/**
- * Cari cəhdin nəticəsini gözləyir. Vəziyyət axınının dəyəri birbaşa oxunduğu üçün
- * eyni vəziyyətin təkrar yayımlanmaması (StateFlow conflation) prosesi dayandırmır.
- */
 private suspend fun awaitPlaybackFailure(
     states: StateFlow<PlaybackState>,
-    engine: PlayerEngine
-): PlaybackOutcome {
-    var everPlayed = false
-    while (true) {
-        when (states.value) {
-            is PlaybackState.Playing -> {
-                everPlayed = true
-                states.first { it !is PlaybackState.Playing }
-            }
-            // İstifadəçi/media sessiyası dayandırıbsa, gözləyirik — bu nasazlıq deyil
-            is PlaybackState.Paused -> states.first { it !is PlaybackState.Paused }
-            is PlaybackState.Ended -> return PlaybackOutcome.ENDED
-            is PlaybackState.Error -> return PlaybackOutcome.FAILED_ERROR
-            // Buffering / Idle: yükləmə irəlilədiyi müddətdə gözləyirik
-            else -> {
-                val idleTimeoutMs =
-                    if (everPlayed) PLAYBACK_STALL_TIMEOUT_MS else PLAYBACK_IDLE_TIMEOUT_MS
-                val next = awaitPlaybackProgress(states, engine, idleTimeoutMs)
-                    ?: return PlaybackOutcome.FAILED_STALL
-                when (next) {
-                    is PlaybackState.Error -> return PlaybackOutcome.FAILED_ERROR
-                    is PlaybackState.Ended -> return PlaybackOutcome.ENDED
-                    else -> Unit
-                }
-            }
-        }
-    }
-}
-
-/**
- * "Buffering" vəziyyətində gözləyir və mühərrikin yükləmə sayğacına baxır.
- * Sabit `withTimeout` yavaş, amma işlək kanalı səhvən uğursuz sayır və onu
- * hər dəfə yenidən başladır — kanal bu səbəbdən heç vaxt açılmır. Burada
- * sayğac artdıqca gözləmə sıfırlanır; yalnız irəliləyiş tamam dayananda və ya
- * ümumi hədd aşılanda null qaytarılır.
- */
-private suspend fun awaitPlaybackProgress(
-    states: StateFlow<PlaybackState>,
     engine: PlayerEngine,
-    idleTimeoutMs: Long
-): PlaybackState? {
-    var lastMark = engine.loadProgressMark()
-    var idleMs = 0L
-    var totalMs = 0L
-    while (totalMs < PLAYBACK_ATTEMPT_LIMIT_MS) {
-        val next = withTimeoutOrNull(PLAYBACK_PROGRESS_POLL_MS) {
-            states.first {
-                it is PlaybackState.Playing || it is PlaybackState.Error || it is PlaybackState.Ended
-            }
+    onHealthyPlayback: () -> Unit,
+    onSample: () -> Unit = {}
+): PlaybackHealth {
+    val watchdog = PlaybackWatchdog()
+    while (true) {
+        onSample()
+        val health = watchdog.sample(
+            states.value, engine.playbackProgress(), engine.loadProgressMark(), SystemClock.elapsedRealtime()
+        )
+        when (health) {
+            PlaybackHealth.HEALTHY -> onHealthyPlayback()
+            PlaybackHealth.WAITING -> Unit
+            else -> return health
         }
-        if (next != null) return next
-        totalMs += PLAYBACK_PROGRESS_POLL_MS
-        val mark = engine.loadProgressMark()
-        if (mark > lastMark) {
-            lastMark = mark
-            idleMs = 0L
-        } else {
-            idleMs += PLAYBACK_PROGRESS_POLL_MS
-            if (idleMs >= idleTimeoutMs) return null
-        }
+        // A paused player needs no periodic polling; the next state starts fresh timers.
+        if (states.value is PlaybackState.Paused) states.first { it !is PlaybackState.Paused }
+        else delay(PLAYBACK_PROGRESS_POLL_MS)
     }
-    return null
 }
 
 private fun hasSelectableMediaTracks(tracks: MediaTracks): Boolean =

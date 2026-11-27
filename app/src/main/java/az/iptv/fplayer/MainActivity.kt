@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), shape = RectangleShape) {
                     val snackbarHostState = remember { SnackbarHostState() }
                     Box(modifier = Modifier.fillMaxSize()) {
-                        AppNavigation()
+                        AppNavigation(vm)
                         SnackbarHost(
                             hostState = snackbarHostState,
                             modifier = Modifier.align(Alignment.BottomCenter)
@@ -97,12 +97,12 @@ private fun ExitHandler(snackbarHostState: SnackbarHostState) {
 }
 
 @Composable
-private fun AppNavigation() {
+private fun AppNavigation(vm: PlayerViewModel) {
     val navController = rememberNavController()
 
     NavHost(navController = navController, startDestination = "splash") {
         composable("splash") {
-            SplashScreen(onFinish = { hasPlaylist ->
+            SplashScreen(vm = vm, onFinish = { hasPlaylist ->
                 val start = if (hasPlaylist) "player" else "add_playlist"
                 navController.navigate(start) {
                     popUpTo("splash") { inclusive = true }
@@ -111,22 +111,26 @@ private fun AppNavigation() {
         }
         composable("add_playlist") {
             AddPlaylistScreen(
+                vm = vm,
                 onPlaylistLoaded = {
                     navController.navigate("player") {
                         popUpTo("add_playlist") { inclusive = true }
+                        launchSingleTop = true
                     }
                 },
                 onBackToPlayer = {
                     navController.navigate("player") {
                         popUpTo("add_playlist") { inclusive = true }
+                        launchSingleTop = true
                     }
                 }
             )
         }
         composable("player") {
             PlayerScreen(
+                vm = vm,
                 onNavigateToPlaylist = {
-                    navController.navigate("add_playlist")
+                    navController.navigate("add_playlist") { launchSingleTop = true }
                 }
             )
         }

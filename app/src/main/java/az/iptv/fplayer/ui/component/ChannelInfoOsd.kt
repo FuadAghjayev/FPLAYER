@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,12 +44,16 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import az.iptv.fplayer.data.model.Channel
+import az.iptv.fplayer.data.model.ChannelContentType
 import az.iptv.fplayer.data.model.ProgramInfo
 import az.iptv.fplayer.player.MediaTracks
 import az.iptv.fplayer.player.PlaybackState
@@ -72,12 +78,6 @@ private val OsdInnerFill = Color(0x0FFFFFFF)
 private val OsdHairline = Color(0x1AFFFFFF)
 private val LiveRed = Color(0xFFFF4D5E)
 
-private fun currentClockText(): String =
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-
-private fun currentDateText(): String =
-    SimpleDateFormat("dd MMM · EEE", Locale.getDefault()).format(Date())
-
 @Composable
 fun ChannelInfoOsd(
     visible: Boolean,
@@ -93,6 +93,11 @@ fun ChannelInfoOsd(
     audioLabel: String = "Audio",
     subtitlesLabel: String = "Subtitles",
     subtitlesOffLabel: String = "Off",
+    liveLabel: String = "LIVE",
+    playingLabel: String = "PLAY",
+    pausedLabel: String = "PAUSE",
+    bufferingLabel: String = "SYNC",
+    offlineLabel: String = "OFF",
     showFps: Boolean = true,
     focusedTrackOption: Int = -1,
     modifier: Modifier = Modifier
@@ -111,18 +116,26 @@ fun ChannelInfoOsd(
     ) {
         channel ?: return@AnimatedVisibility
 
-        // Saat hər 20 saniyədən bir yenilənir; eyni zamanda proqram gedişatını da
-        // təzələyən yeganə tetikleyicidir, ona görə ilk oxunan dəyər budur.
-        val clock by produceState(initialValue = currentClockText()) {
+        // Use an actual timestamp: HH:mm can stay equal and suppress all progress/date updates.
+        val nowMs by produceState(initialValue = System.currentTimeMillis()) {
             while (true) {
-                value = currentClockText()
-                delay(20_000)
+                delay(5_000)
+                value = System.currentTimeMillis()
             }
         }
-        val today = currentDateText()
+        val locale = Locale.getDefault()
+        val clockFormat = remember(locale) { SimpleDateFormat("HH:mm", locale) }
+        val dateFormat = remember(locale) { SimpleDateFormat("dd MMM · EEE", locale) }
+        val clock = clockFormat.format(Date(nowMs))
+        val today = dateFormat.format(Date(nowMs))
 
         val qualityLabel = videoInfo.label.ifBlank {
-            if (channel.name.contains("HD", ignoreCase = true)) "HD" else "SD"
+            when {
+                channel.name.contains("4K", true) || channel.name.contains("UHD", true) -> "4K"
+                channel.name.contains("FHD", true) -> "FHD"
+                channel.name.contains("HD", true) -> "HD"
+                else -> ""
+            }
         }
         val resolution = if (videoInfo.width > 0 && videoInfo.height > 0) {
             "${videoInfo.width}×${videoInfo.height}"
@@ -136,8 +149,19 @@ fun ChannelInfoOsd(
             channel.frameRate > 0f -> "${channel.frameRate.roundToInt()} FPS"
             else -> ""
         }
-        val isLive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.Buffering
         val isBuffering = playbackState is PlaybackState.Buffering
+        val statusLabel = when (playbackState) {
+            PlaybackState.Buffering -> bufferingLabel
+            PlaybackState.Playing -> if (channel.contentType == ChannelContentType.TV) liveLabel else playingLabel
+            PlaybackState.Paused -> pausedLabel
+            else -> offlineLabel
+        }
+        val statusTone = when (playbackState) {
+            PlaybackState.Buffering -> Accent
+            PlaybackState.Playing -> if (channel.contentType == ChannelContentType.TV) LiveRed else Accent
+            PlaybackState.Paused -> OsdTextSoft
+            else -> OsdTextDim
+        }
 
         val selectedAudioLabel = mediaTracks.audioTracks
             .firstOrNull { it.selected }
@@ -153,7 +177,7 @@ fun ChannelInfoOsd(
                 ?: subtitlesOffLabel
         }
         val hasTrackPills = selectedAudioLabel != null || selectedSubtitleLabel != null
-        val programProgress = programInfo?.progress()
+        val programProgress = programInfo?.progress(nowMs / 1000L)
 
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth(),
@@ -162,10 +186,11 @@ fun ChannelInfoOsd(
             val barWidth = (maxWidth * 0.86f)
                 .coerceIn(520.dp, 1120.dp)
                 .coerceAtMost(maxWidth - 24.dp)
+            val compact = barWidth < 620.dp
 
             Column(
                 modifier = Modifier
-                    .padding(bottom = 26.dp)
+                    .padding(bottom = if (compact) 16.dp else 26.dp)
                     .width(barWidth)
                     .clip(OsdBarShape)
                     .background(
@@ -201,19 +226,19 @@ fun ChannelInfoOsd(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 74.dp)
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                        .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
                 ) {
                     ChannelLogo(
                         logoUrl = channel.logoUrl,
-                        size = 52,
+                        size = if (compact) 42 else 52,
                         backgroundColor = OsdInnerFill,
                         borderColor = Color.White.copy(alpha = 0.16f),
                         placeholderColor = OsdTextSoft
                     )
 
-                    ChannelNumberPlate(index = channelIndex, total = totalChannels)
+                    if (barWidth >= 440.dp) ChannelNumberPlate(index = channelIndex, total = totalChannels)
 
                     Column(
                         modifier = Modifier.weight(1f),
@@ -222,7 +247,7 @@ fun ChannelInfoOsd(
                         Text(
                             text = channel.name,
                             color = Color.White,
-                            fontSize = 21.sp,
+                            fontSize = if (compact) 18.sp else 21.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -231,7 +256,7 @@ fun ChannelInfoOsd(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            LiveStatusBadge(isLive = isLive, isBuffering = isBuffering)
+                            LiveStatusBadge(label = statusLabel, tone = statusTone, isBuffering = isBuffering)
                             Text(
                                 text = channel.group.ifBlank { allChannelsLabel }.uppercase(),
                                 color = OsdTextDim,
@@ -253,11 +278,11 @@ fun ChannelInfoOsd(
                         Text(
                             text = clock,
                             color = Color.White,
-                            fontSize = 26.sp,
+                            fontSize = if (compact) 22.sp else 26.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1
                         )
-                        Text(
+                        if (!compact) Text(
                             text = today.uppercase(),
                             color = OsdTextDim,
                             fontSize = 10.sp,
@@ -320,6 +345,15 @@ fun ChannelInfoOsd(
                                 )
                             }
                         }
+                        if (!compact && programInfo.description.isNotBlank()) {
+                            Text(
+                                text = programInfo.description,
+                                color = OsdTextDim,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -333,50 +367,70 @@ fun ChannelInfoOsd(
                 )
 
                 // ── 3-cü mərtəbə: texniki nişanlar və səs/subtitr seçimi ──
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OsdInfoPill(qualityLabel, highlight = true)
-                    OsdInfoPill(codec)
-                    OsdInfoPill(resolution)
-                    if (fps.isNotBlank()) OsdInfoPill(fps)
-
-                    Spacer(Modifier.weight(1f))
-
-                    if (hasTrackPills) {
-                        if (selectedAudioLabel != null) {
-                            MediaTrackPill(
-                                label = audioLabel,
-                                value = selectedAudioLabel,
-                                extraCount = extraAudioCount,
-                                focused = focusedTrackOption == 0,
-                                icon = {
-                                    SpeakerIcon(
-                                        color = if (focusedTrackOption == 0) Color(0xFF14161A) else Accent
-                                    )
-                                }
-                            )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (qualityLabel.isNotBlank()) OsdInfoPill(qualityLabel, highlight = true)
+                            if (codec != "--") OsdInfoPill(codec)
+                            if (resolution != "--") OsdInfoPill(resolution)
+                            if (fps.isNotBlank()) OsdInfoPill(fps)
                         }
-                        if (selectedSubtitleLabel != null) {
-                            MediaTrackPill(
-                                label = subtitlesLabel,
-                                value = selectedSubtitleLabel,
-                                extraCount = 0,
-                                focused = focusedTrackOption == 1,
-                                icon = {
-                                    SubtitleIcon(
-                                        color = if (focusedTrackOption == 1) Color(0xFF14161A) else Accent
-                                    )
-                                }
-                            )
-                        }
+                        if (!compact && hasTrackPills) OsdTrackOptions(
+                            selectedAudioLabel, selectedSubtitleLabel, audioLabel, subtitlesLabel,
+                            extraAudioCount, focusedTrackOption
+                        )
                     }
+                    if (compact && hasTrackPills) OsdTrackOptions(
+                        selectedAudioLabel, selectedSubtitleLabel, audioLabel, subtitlesLabel,
+                        extraAudioCount, focusedTrackOption
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OsdTrackOptions(
+    selectedAudioLabel: String?,
+    selectedSubtitleLabel: String?,
+    audioLabel: String,
+    subtitlesLabel: String,
+    extraAudioCount: Int,
+    focusedTrackOption: Int
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (selectedAudioLabel != null) {
+            MediaTrackPill(
+                label = audioLabel,
+                value = selectedAudioLabel,
+                extraCount = extraAudioCount,
+                focused = focusedTrackOption == 0,
+                icon = { SpeakerIcon(color = if (focusedTrackOption == 0) Color(0xFF14161A) else Accent) }
+            )
+        }
+        if (selectedSubtitleLabel != null) {
+            MediaTrackPill(
+                label = subtitlesLabel,
+                value = selectedSubtitleLabel,
+                focused = focusedTrackOption == 1,
+                icon = { SubtitleIcon(color = if (focusedTrackOption == 1) Color(0xFF14161A) else Accent) }
+            )
         }
     }
 }
@@ -454,17 +508,7 @@ private fun FavoriteStar() {
 }
 
 @Composable
-private fun LiveStatusBadge(isLive: Boolean, isBuffering: Boolean = false) {
-    val label = when {
-        isBuffering -> "SYNC"
-        isLive -> "LIVE"
-        else -> "OFF"
-    }
-    val tone = when {
-        isBuffering -> Accent
-        isLive -> LiveRed
-        else -> Color(0xFF8A939C)
-    }
+private fun LiveStatusBadge(label: String, tone: Color, isBuffering: Boolean = false) {
     // Buferləmə zamanı nöqtə yanıb-sönür ki, donmuş kadr ilə fərqi görünsün
     val dotAlpha by animateFloatAsState(
         targetValue = if (isBuffering) 0.45f else 1f,
@@ -633,6 +677,7 @@ private fun OsdProgressLine(progress: Float, modifier: Modifier = Modifier) {
     )
     Box(
         modifier = modifier
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(target, 0f..1f) }
             .height(5.dp)
             .clip(RoundedCornerShape(3.dp))
             .background(Color.White.copy(alpha = 0.12f))

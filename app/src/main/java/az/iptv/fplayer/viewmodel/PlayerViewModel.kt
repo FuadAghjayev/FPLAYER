@@ -15,6 +15,11 @@ import az.iptv.fplayer.data.preferences.AppThemeMode
 import az.iptv.fplayer.data.preferences.PlaylistProfile
 import az.iptv.fplayer.data.preferences.PlaylistType
 import az.iptv.fplayer.data.repository.ChannelRepository
+import az.iptv.fplayer.data.repository.searchVodGroups
+import az.iptv.fplayer.data.model.WatchProgress
+import az.iptv.fplayer.data.model.watchHistoryKey
+import az.iptv.fplayer.FPlayerApp
+import az.iptv.fplayer.player.PlaybackProgress
 import az.iptv.fplayer.player.AudioDecoderMode
 import az.iptv.fplayer.player.PlaybackSettings
 import az.iptv.fplayer.player.PlaybackState
@@ -66,6 +71,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repo = ChannelRepository(app)
     val prefs = AppPreferences(app)
+    private val watchStore = (app as FPlayerApp).watchHistory
+    val watchHistory = watchStore.history.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    suspend fun resumePosition(playlistId: String, channel: Channel): Long =
+        if (channel.contentType == ChannelContentType.TV || channel.seriesId != null) 0L
+        else watchStore.resumePosition(watchHistoryKey(playlistId, channel))
+
+    fun recordWatchProgress(playlistId: String, channel: Channel, progress: PlaybackProgress, ended: Boolean = false) {
+        if (channel.contentType == ChannelContentType.TV || channel.seriesId != null) return
+        watchStore.record(watchHistoryKey(playlistId, channel),
+            WatchProgress(progress.positionMs, progress.durationMs, System.currentTimeMillis()), ended)
+    }
 
     val playlists: StateFlow<List<PlaylistProfile>> = prefs.playlists
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -110,6 +127,60 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private val _vodQuery = MutableStateFlow("")
+    val vodQuery: StateFlow<String> = _vodQuery
+    private val _selectedSeries = MutableStateFlow<Channel?>(null)
+    val selectedSeries: StateFlow<Channel?> = _selectedSeries
+    private val _seriesEpisodes = MutableStateFlow<List<Channel>>(emptyList())
+    private val _seriesLoadState = MutableStateFlow<LoadState>(LoadState.Idle)
+    val seriesLoadState: StateFlow<LoadState> = _seriesLoadState
+    private var seriesJob: Job? = null
+    private var catalogQuery = ""
+    private val episodeCache = linkedMapOf<String, List<Channel>>()
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val vodRows: StateFlow<List<ChannelGroup>> = combine(
+        groups, _vodQuery.debounce(180), _selectedSeries, _seriesEpisodes
+    ) { catalog, query, series, episodes ->
+        val rows = if (series == null) catalog else episodes.groupBy { episode ->
+            SEASON_EPISODE_REGEX.find(episode.name)?.value?.substringBefore('E') ?: series.name
+        }.map { (season, channels) -> ChannelGroup(season, channels) }
+        searchVodGroups(rows, query)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun setVodQuery(query: String) { _vodQuery.value = query }
+
+    fun openSeries(series: Channel) {
+        val profile = activePlaylist.value ?: return
+        if (series.seriesId == null || profile.type != PlaylistType.XTREAM) return
+        seriesJob?.cancel()
+        catalogQuery = _vodQuery.value
+        _vodQuery.value = ""
+        _selectedSeries.value = series
+        val cached = episodeCache[series.stableKey]
+        _seriesEpisodes.value = cached.orEmpty()
+        _seriesLoadState.value = if (cached != null) LoadState.Success(cached.size) else LoadState.Loading
+        if (cached != null) return
+        seriesJob = viewModelScope.launch {
+            repo.loadSeriesEpisodes(xtreamConfig(profile.xtreamServer, profile.xtreamUser, profile.xtreamPass), series)
+                .onSuccess { episodes ->
+                    episodeCache[series.stableKey] = episodes
+                    while (episodeCache.size > 10) episodeCache.remove(episodeCache.keys.first())
+                    _seriesEpisodes.value = episodes
+                    _seriesLoadState.value = LoadState.Success(episodes.size)
+                }
+                .onFailure { _seriesLoadState.value = LoadState.Error(it.message ?: "Error") }
+        }
+    }
+
+    fun closeSeries() {
+        seriesJob?.cancel()
+        if (_selectedSeries.value != null) _vodQuery.value = catalogQuery
+        _selectedSeries.value = null
+        _seriesEpisodes.value = emptyList()
+        _seriesLoadState.value = LoadState.Idle
+    }
+
     private val _selectedGroup = MutableStateFlow<String?>(null)
     val selectedGroup: StateFlow<String?> = _selectedGroup
     private val _selectedGroups = MutableStateFlow<Set<String>>(emptySet())
@@ -137,9 +208,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     // Kanal siyahısında hər kanal üçün EPG önbelleği (stableKey -> proqram)
     private val _channelPrograms = MutableStateFlow<Map<String, ProgramInfo>>(emptyMap())
     val channelPrograms: StateFlow<Map<String, ProgramInfo>> = _channelPrograms
-    private val programFetchTimes = mutableMapOf<String, Long>()
-    private val programFetchInFlight = mutableSetOf<String>()
-    private val programFetchSemaphore = Semaphore(4)
+    private val programFetchTimes = linkedMapOf<String, Long>()
+    private val programFetchJobs = mutableMapOf<String, Job>()
+    private val programFetchSemaphore = Semaphore(2)
 
     private val _sidebarVisible = MutableStateFlow(false)
     val sidebarVisible: StateFlow<Boolean> = _sidebarVisible
@@ -407,7 +478,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     restoreCategory = restoreCategory
                 )
             }
-            .onFailure { _loadState.value = LoadState.Error(it.message ?: "Xəta baş verdi") }
+            .onFailure { networkError ->
+                repo.loadCachedXtream(config)
+                    .onSuccess {
+                        onGroupsLoaded(it, fromCache = true, preferredChannelKey, revealSidebar, restoreCategory)
+                    }
+                    .onFailure { _loadState.value = LoadState.Error(networkError.message ?: "Xəta baş verdi") }
+            }
     }
 
     private fun onGroupsLoaded(
@@ -465,6 +542,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectChannel(channel: Channel) {
         if (!channel.isPlayable()) return
+        cancelProgramPrefetch()
         Log.d(
             PLAYER_LOG_TAG,
             "selectChannel name=${channel.name} group=${channel.group} type=${channel.contentType} " +
@@ -474,6 +552,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         _currentChannel.value = channel
         // Əvvəlki kanaldan qalan "oynayır"/"xəta" vəziyyəti yeni cəhdə qarışmasın
         _playbackState.value = PlaybackState.Buffering
+        _videoInfo.value = VideoInfo()
         _playRequestNonce.value += 1
         // Ardıcıl zapda hər basışda EPG sorğusu göndərilmir: yayım bağlantısı ilə eyni
         // serverə yarışır və açılışı ləngidir. Kanal üzərində dayananda yüklənir.
@@ -545,7 +624,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun setFix1080i(enabled: Boolean) = viewModelScope.launch { prefs.setFix1080i(enabled) }
     fun toggleSidebar() { _sidebarVisible.value = !_sidebarVisible.value }
     fun showSidebar() { _sidebarVisible.value = true }
-    fun hideSidebar() { _sidebarVisible.value = false }
+    fun hideSidebar() {
+        _sidebarVisible.value = false
+        cancelProgramPrefetch()
+    }
 
     fun showOsd() {
         _osdVisible.value = true
@@ -579,10 +661,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             if (debounceMs > 0L) delay(debounceMs)
             repo.loadXtreamProgram(config, streamId)
                 .onSuccess { program ->
-                    programFetchTimes[channelKey] = System.currentTimeMillis()
-                    if (program != null) {
-                        _channelPrograms.value = _channelPrograms.value + (channelKey to program)
-                    }
+                    cacheProgram(channelKey, program)
                     if (_currentChannel.value?.stableKey == channelKey) {
                         _currentProgram.value = program
                     }
@@ -594,8 +673,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         endEpochSeconds > nowSeconds && (startEpochSeconds <= 0L || startEpochSeconds <= nowSeconds)
 
     private fun clearProgramCache() {
+        closeSeries()
+        episodeCache.clear()
+        epgJob?.cancel()
+        cancelProgramPrefetch()
         _channelPrograms.value = emptyMap()
         programFetchTimes.clear()
+    }
+
+    private fun cancelProgramPrefetch() {
+        programFetchJobs.values.toList().forEach { it.cancel() }
+        programFetchJobs.clear()
+    }
+
+    private fun cacheProgram(key: String, program: ProgramInfo?) {
+        programFetchTimes.remove(key)
+        programFetchTimes[key] = System.currentTimeMillis()
+        while (programFetchTimes.size > MAX_PROGRAM_CACHE_ENTRIES) {
+            programFetchTimes.remove(programFetchTimes.keys.first())
+        }
+        val programs = LinkedHashMap(_channelPrograms.value)
+        programs.remove(key)
+        if (program != null) programs[key] = program
+        while (programs.size > MAX_PROGRAM_CACHE_ENTRIES) programs.remove(programs.keys.first())
+        _channelPrograms.value = programs
     }
 
     // Siyahıda görünən kanallar üçün EPG-ni arxa planda yükləyir (yalnız Xtream + TV)
@@ -603,14 +704,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val profile = activePlaylist.value ?: return
         if (profile.type != PlaylistType.XTREAM) return
         val config = xtreamConfig(profile.xtreamServer, profile.xtreamUser, profile.xtreamPass)
+        val requestedKeys = channels.mapTo(mutableSetOf()) { it.stableKey }
+        // A moving guide window owns at most one small batch; discard obsolete queued HTTP calls.
+        programFetchJobs.keys.toList().filterNot { it in requestedKeys }.forEach { key ->
+            programFetchJobs.remove(key)?.cancel()
+        }
         val nowMs = System.currentTimeMillis()
         val nowSec = nowMs / 1000L
         val targets = channels.asSequence()
+            .distinctBy { it.stableKey }
             .filter { it.contentType == ChannelContentType.TV }
             .filter { it.id.toIntOrNull() != null }
             .filter { channel ->
                 val key = channel.stableKey
-                if (key in programFetchInFlight) return@filter false
+                if (key in programFetchJobs) return@filter false
                 val cached = _channelPrograms.value[key]
                 val fresh = if (cached != null && cached.endEpochSeconds > 0L) {
                     cached.endEpochSeconds > nowSec
@@ -622,24 +729,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             .take(24)
             .toList()
         if (targets.isEmpty()) return
-        targets.forEach { programFetchInFlight += it.stableKey }
         targets.forEach { channel ->
             val key = channel.stableKey
             val streamId = channel.id.toIntOrNull() ?: return@forEach
-            viewModelScope.launch {
+            programFetchJobs[key] = viewModelScope.launch {
                 try {
                     programFetchSemaphore.withPermit {
                         repo.loadXtreamProgram(config, streamId)
                             .onSuccess { program ->
-                                programFetchTimes[key] = System.currentTimeMillis()
-                                if (program != null) {
-                                    _channelPrograms.value = _channelPrograms.value + (key to program)
-                                }
+                                cacheProgram(key, program)
                             }
-                            .onFailure { programFetchTimes[key] = System.currentTimeMillis() }
+                            .onFailure { cacheProgram(key, null) }
                     }
                 } finally {
-                    programFetchInFlight -= key
+                    if (programFetchJobs[key] == coroutineContext[Job]) programFetchJobs.remove(key)
                 }
             }
         }
@@ -743,7 +846,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private fun Channel.isPlayable(): Boolean = isChannelPlayable(this)
 
     private fun isChannelPlayable(channel: Channel): Boolean {
-        return channel.url.isNotBlank()
+        return channel.url.isNotBlank() && channel.seriesId == null
     }
 
     private fun String.redactForPlaybackLog(): String {
@@ -754,8 +857,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        private val SEASON_EPISODE_REGEX = Regex("\\bS\\d+E\\d+\\b")
         private const val PLAYER_LOG_TAG = "FPLAYER_PLAYBACK"
         private const val PROGRAM_CACHE_TTL_MS = 5 * 60_000L
+        private const val MAX_PROGRAM_CACHE_ENTRIES = 512
         // Zap zamanı EPG sorğusu kanal üzərində bu qədər dayandıqdan sonra göndərilir
         private const val EPG_ZAP_DEBOUNCE_MS = 700L
         private const val LAST_CHANNEL_SAVE_DELAY_MS = 1_500L

@@ -17,7 +17,8 @@ data class Channel(
     val isAdult: Boolean = false,
     val frameRate: Float = 0f,
     val rating: Float = 0f,
-    val contentType: ChannelContentType = ChannelContentType.TV
+    val contentType: ChannelContentType = ChannelContentType.TV,
+    val seriesId: Int? = null
 ) {
     val stableKey: String = "$id|$url"
 }

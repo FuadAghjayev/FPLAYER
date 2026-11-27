@@ -11,8 +11,9 @@ android {
         applicationId = "az.iptv.fplayer"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.3"
+        versionCode = 12
+        versionName = "2.4"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -87,8 +88,14 @@ dependencies {
     // Coroutines
     implementation(libs.coroutines.android)
 
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.json:json:20240303")
+
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

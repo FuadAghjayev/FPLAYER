@@ -81,7 +81,7 @@ interface PlayerEventListener {
 interface PlayerEngine {
     val type: PlayerType
     fun init(surfaceView: SurfaceView)
-    fun play(url: String)
+    fun play(url: String, startPositionMs: Long = 0L)
     fun pause()
     fun resume()
     fun stop()
@@ -96,4 +96,6 @@ interface PlayerEngine {
      * dayandığı anda isə cəhd uğursuz sayılır.
      */
     fun loadProgressMark(): Long = 0L
+    fun playbackProgress(): PlaybackProgress = PlaybackProgress()
+    fun resetAfterStall() { stop() }
 }

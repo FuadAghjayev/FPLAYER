@@ -12,6 +12,7 @@ import coil.memory.MemoryCache
  * disk keşi təkrar açılışlarda şəbəkə sorğularını aradan qaldırır.
  */
 class FPlayerApp : Application(), ImageLoaderFactory {
+    val watchHistory by lazy { az.iptv.fplayer.data.preferences.WatchHistoryStore(this) }
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)

@@ -9,15 +9,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
-import java.io.IOException
-import kotlin.coroutines.resumeWithException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -27,7 +21,6 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object XtreamApi {
-    private const val MAX_SERIES_TO_EXPAND = 12
     private const val SERIES_INFO_TIMEOUT_SECONDS = 8L
 
     private val NUMBER_REGEX = Regex("""\d+(?:\.\d+)?""")
@@ -69,13 +62,15 @@ object XtreamApi {
                 groupChannels(
                     liveCategories + movieCategories + seriesCategories,
                     liveChannels + movieChannels + seriesChannels
-                )
+                ).also { groups ->
+                    check(groups.any { it.channels.isNotEmpty() }) { "Xtream kanal tapılmadı" }
+                }
             }
         }
 
     suspend fun fetchCurrentProgram(config: XtreamConfig, streamId: Int, client: OkHttpClient): ProgramInfo? {
         val body = try {
-            getCancellable(
+            get(
                 client = client,
                 url = "${config.apiUrl}&action=get_short_epg&stream_id=$streamId&limit=4",
                 timeoutSeconds = SERIES_INFO_TIMEOUT_SECONDS
@@ -102,11 +97,11 @@ object XtreamApi {
         }.getOrNull()
     }
 
-    private fun fetchCategories(
+    private suspend fun fetchCategories(
         config: XtreamConfig,
         client: OkHttpClient,
         action: String
-    ): List<XtreamCategory> = runCatching {
+    ): List<XtreamCategory> = cancellableResult {
         val body = get(client, "${config.apiUrl}&action=$action")
         val arr = JSONArray(body)
         buildList {
@@ -122,11 +117,11 @@ object XtreamApi {
         }
     }.getOrDefault(emptyList())
 
-    private fun fetchLiveStreams(
+    private suspend fun fetchLiveStreams(
         config: XtreamConfig,
         catMap: Map<String, String>,
         client: OkHttpClient
-    ): List<Channel> = runCatching {
+    ): List<Channel> = cancellableResult {
         val body = get(client, "${config.apiUrl}&action=get_live_streams")
         val arr = JSONArray(body)
         buildList {
@@ -152,11 +147,11 @@ object XtreamApi {
         }
     }.getOrDefault(emptyList())
 
-    private fun fetchMovieStreams(
+    private suspend fun fetchMovieStreams(
         config: XtreamConfig,
         catMap: Map<String, String>,
         client: OkHttpClient
-    ): List<Channel> = runCatching {
+    ): List<Channel> = cancellableResult {
         val body = get(client, "${config.apiUrl}&action=get_vod_streams")
         val arr = JSONArray(body)
         buildList {
@@ -183,15 +178,15 @@ object XtreamApi {
         }
     }.getOrDefault(emptyList())
 
-    private fun fetchSeriesEpisodes(
+    private suspend fun fetchSeriesEpisodes(
         config: XtreamConfig,
         catMap: Map<String, String>,
         client: OkHttpClient
-    ): List<Channel> = runCatching {
+    ): List<Channel> = cancellableResult {
         val body = get(client, "${config.apiUrl}&action=get_series")
         val arr = JSONArray(body)
         buildList {
-            for (i in 0 until minOf(arr.length(), MAX_SERIES_TO_EXPAND)) {
+            for (i in 0 until arr.length()) {
                 val series = arr.getJSONObject(i)
                 val seriesId = series.optInt("series_id", -1)
                 if (seriesId < 0) continue
@@ -199,23 +194,22 @@ object XtreamApi {
                 val group = catMap[catId] ?: catId
                 val seriesName = series.optString("name")
                 val cover = series.optString("cover")
-                addAll(
-                    fetchEpisodesForSeries(
-                        config = config,
-                        client = client,
-                        seriesId = seriesId,
-                        seriesName = seriesName,
-                        group = group,
-                        cover = cover,
-                        rating = parseRating(series),
-                        isAdult = isAdultContent(seriesName, group, catId)
-                    )
-                )
+                add(Channel(
+                    id = "series_$seriesId", name = seriesName,
+                    url = "${config.apiUrl}&action=get_series_info&series_id=$seriesId",
+                    logoUrl = cover, group = group, rating = parseRating(series),
+                    isAdult = isAdultContent(seriesName, group, catId),
+                    contentType = ChannelContentType.SERIES, seriesId = seriesId
+                ))
             }
         }
     }.getOrDefault(emptyList())
 
-    private fun fetchEpisodesForSeries(
+    suspend fun loadSeriesEpisodes(config: XtreamConfig, series: Channel, client: OkHttpClient): List<Channel> =
+        fetchEpisodesForSeries(config, client, requireNotNull(series.seriesId), series.name, series.group,
+            series.logoUrl, series.rating, series.isAdult)
+
+    private suspend fun fetchEpisodesForSeries(
         config: XtreamConfig,
         client: OkHttpClient,
         seriesId: Int,
@@ -224,7 +218,7 @@ object XtreamApi {
         cover: String,
         rating: Float,
         isAdult: Boolean
-    ): List<Channel> = runCatching {
+    ): List<Channel> {
         val body = get(
             client = client,
             url = "${config.apiUrl}&action=get_series_info&series_id=$seriesId",
@@ -232,10 +226,11 @@ object XtreamApi {
         )
         val root = JSONObject(body)
         val episodes = root.opt("episodes")
-        buildList {
+        return buildList {
             when (episodes) {
                 is JSONObject -> {
-                    episodes.keys().asSequence().forEach { season ->
+                    episodes.keys().asSequence()
+                        .sortedWith(compareBy({ it.toIntOrNull() ?: Int.MAX_VALUE }, { it })).forEach { season ->
                         val arr = episodes.optJSONArray(season) ?: return@forEach
                         addEpisodes(seriesId, seriesName, group, cover, rating, season, arr, config, isAdult)
                     }
@@ -243,7 +238,7 @@ object XtreamApi {
                 is JSONArray -> addEpisodes(seriesId, seriesName, group, cover, rating, "", episodes, config, isAdult)
             }
         }
-    }.getOrDefault(emptyList())
+    }
 
     private fun MutableList<Channel>.addEpisodes(
         seriesId: Int,
@@ -334,44 +329,11 @@ object XtreamApi {
         return ADULT_WORDS.any { raw.contains(it) || haystack.contains(it) }
     }
 
-    private fun get(client: OkHttpClient, url: String, timeoutSeconds: Long? = null): String {
+    private suspend fun get(client: OkHttpClient, url: String, timeoutSeconds: Long? = null): String {
         val req = Request.Builder().url(url).build()
         val call = client.newCall(req)
         timeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
-        call.execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            return resp.body?.string() ?: error("Boş cavab")
-        }
-    }
-
-    /**
-     * `execute()` korutin ləğv olunanda dayanmır — zap zamanı ləğv edilmiş EPG
-     * sorğuları timeout-a qədər arxa planda işləyib yayımla eyni serverə yük verirdi.
-     * Bu variant ləğvetmədə OkHttp çağırışını dərhal bağlayır.
-     */
-    private suspend fun getCancellable(
-        client: OkHttpClient,
-        url: String,
-        timeoutSeconds: Long? = null
-    ): String = suspendCancellableCoroutine { cont ->
-        val call = client.newCall(Request.Builder().url(url).build())
-        timeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                val result = response.use { resp ->
-                    runCatching {
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        resp.body?.string() ?: error("Boş cavab")
-                    }
-                }
-                if (cont.isActive) cont.resumeWith(result)
-            }
-        })
+        return call.awaitText()
     }
 
     private fun parseEpgListings(body: String): JSONArray? {

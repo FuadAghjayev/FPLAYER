@@ -1,6 +1,7 @@
 package az.iptv.fplayer.player
 
 import android.content.Context
+import android.app.ActivityManager
 import android.os.Build
 import android.util.Log
 import android.view.Surface
@@ -54,6 +55,7 @@ class ExoPlayerEngine(
     private var audioDisabledRecoveryAttempted = false
     // init() bitməmiş gələn oxutma tələbi itməsin deyə saxlanılır
     private var pendingUrl: String? = null
+    private var pendingPositionMs: Long = 0L
     private val trackRefs = mutableMapOf<String, TrackRef>()
     private val defaultHeaders = mapOf(
         "User-Agent" to DEFAULT_USER_AGENT,
@@ -61,6 +63,11 @@ class ExoPlayerEngine(
     )
 
     override fun init(surfaceView: SurfaceView) {
+        if (player != null) {
+            surface = surfaceView
+            player?.setVideoSurfaceView(surfaceView)
+            return
+        }
         surface = surfaceView
         appliedFrameRate = 0f
 
@@ -84,7 +91,12 @@ class ExoPlayerEngine(
                 REBUFFER_START_BUFFER_MS
             )
             .setBackBuffer(0, false)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            // Time-only buffering can retain hundreds of MB on high bitrate 4K streams.
+            .setTargetBufferBytes(
+                if ((context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true)
+                    32 * 1024 * 1024 else 64 * 1024 * 1024
+            )
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val renderersFactory = buildRenderersFactory()
@@ -122,7 +134,7 @@ class ExoPlayerEngine(
         // Səth hazır olmamışdan əvvəl gələn tələb indi icra olunur
         pendingUrl?.let { url ->
             pendingUrl = null
-            play(url)
+            play(url, pendingPositionMs)
         }
     }
 
@@ -164,7 +176,7 @@ class ExoPlayerEngine(
         }
     }
 
-    override fun play(url: String) {
+    override fun play(url: String, startPositionMs: Long) {
         val stream = StreamRequest.from(url)
         Log.d(
             LOG_TAG,
@@ -181,6 +193,7 @@ class ExoPlayerEngine(
             Log.w(LOG_TAG, "play deferred: player not initialised yet")
             listener?.onStateChanged(PlaybackState.Buffering)
             pendingUrl = url
+            pendingPositionMs = startPositionMs
             return
         }
         pendingUrl = null
@@ -194,9 +207,11 @@ class ExoPlayerEngine(
         exo.trackSelectionParameters = exo.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
-        exo.setMediaSource(stream.toMediaSource())
+        // Live HLS starts at its default live position, never at the start of the DVR window.
+        exo.setMediaSource(stream.toMediaSource(), startPositionMs.takeIf { it > 0L } ?: C.TIME_UNSET)
         exo.prepare()
         // `stop()` sinxron olaraq IDLE göndərir; ona görə "Buffering" bildirişi
         // prepare()-dən sonra verilir, əks halda cəhdin başlanğıc vəziyyəti itir
@@ -223,13 +238,36 @@ class ExoPlayerEngine(
         return position + buffered
     }
 
+    override fun playbackProgress(): PlaybackProgress {
+        val exo = player ?: return PlaybackProgress()
+        val frames = if (!settings.tunneledPlayback && exo.videoFormat != null) {
+            exo.videoDecoderCounters?.let { counters ->
+                counters.ensureUpdated()
+                counters.renderedOutputBufferCount
+            }
+        } else null
+        return PlaybackProgress(exo.currentPosition.coerceAtLeast(0L), frames, exo.duration.coerceAtLeast(0L))
+    }
+
+    override fun resetAfterStall() {
+        val attachedSurface = surface ?: return
+        val eventListener = listener
+        // stop()/prepare() may only flush a codec. A frozen vendor decoder needs a full release.
+        release()
+        listener = eventListener
+        init(attachedSurface)
+    }
+
     override fun release() {
+        listener = null
         pendingUrl = null
         mediaSession?.release()
         mediaSession = null
         player?.removeListener(exoListener)
         player?.release()
         player = null
+        surface = null
+        trackRefs.clear()
     }
 
     override fun setEventListener(listener: PlayerEventListener) {
@@ -270,18 +308,20 @@ class ExoPlayerEngine(
 
     private val exoListener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
-            val s = when (state) {
-                Player.STATE_BUFFERING -> PlaybackState.Buffering
-                Player.STATE_READY -> if (player?.playWhenReady == true) PlaybackState.Playing else PlaybackState.Paused
-                Player.STATE_ENDED -> PlaybackState.Ended
-                else -> PlaybackState.Idle
-            }
             Log.d(
                 LOG_TAG,
-                "state=${stateName(state)} mapped=$s playWhenReady=${player?.playWhenReady} " +
+                "state=${stateName(state)} playWhenReady=${player?.playWhenReady} " +
                     "bufferedMs=${player?.bufferedPosition} positionMs=${player?.currentPosition}"
             )
-            listener?.onStateChanged(s)
+            emitPlaybackState()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            emitPlaybackState()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            emitPlaybackState()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -308,6 +348,19 @@ class ExoPlayerEngine(
                 emitMediaTracks()
             }
         }
+    }
+
+    private fun emitPlaybackState() {
+        val exo = player ?: return
+        val state = when {
+            exo.playerError != null -> PlaybackState.Error(exo.playerError?.message ?: "Unknown error")
+            exo.playbackState == Player.STATE_ENDED -> PlaybackState.Ended
+            exo.playbackState == Player.STATE_IDLE -> PlaybackState.Idle
+            !exo.playWhenReady || exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE -> PlaybackState.Paused
+            exo.playbackState == Player.STATE_BUFFERING -> PlaybackState.Buffering
+            else -> PlaybackState.Playing
+        }
+        listener?.onStateChanged(state)
     }
 
     private fun emitVideoInfo(videoSize: VideoSize? = null) {

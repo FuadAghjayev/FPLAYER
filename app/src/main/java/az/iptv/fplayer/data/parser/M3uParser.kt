@@ -21,44 +21,31 @@ object M3uParser {
 
     fun parse(content: String): List<ChannelGroup> {
         val channels = mutableListOf<Channel>()
-        val lines = content.lines()
-        var i = 0
-
-        while (i < lines.size) {
-            val line = lines[i].trim()
-            if (line.startsWith("#EXTINF:")) {
-                var j = i + 1
-                val headers = linkedMapOf<String, String>()
-                var extGroup: String? = null
-                while (j < lines.size) {
-                    val nextLine = lines[j].trim()
-                    when {
-                        nextLine.isBlank() -> j++
-                        nextLine.startsWith("#EXTGRP:", ignoreCase = true) -> {
-                            extGroup = nextLine.substringAfter("#EXTGRP:", "").trim().ifBlank { null }
-                            j++
-                        }
-                        nextLine.startsWith("#EXTVLCOPT:", ignoreCase = true) -> {
-                            parseVlcOption(nextLine)?.let { (key, value) -> headers[key] = value }
-                            j++
-                        }
-                        nextLine.startsWith("#KODIPROP:", ignoreCase = true) -> {
-                            headers.putAll(parseKodiProperty(nextLine))
-                            j++
-                        }
-                        nextLine.startsWith("#") -> j++
-                        else -> break
-                    }
+        var extinf: String? = null
+        val headers = linkedMapOf<String, String>()
+        var extGroup: String? = null
+        // Iterate lazily so a large playlist does not allocate a second full list of lines.
+        content.lineSequence().forEach { raw ->
+            val line = raw.trim().removePrefix("\uFEFF")
+            when {
+                line.startsWith("#EXTINF:") -> {
+                    // A missing URL must not steal the following channel's URL and metadata.
+                    extinf = line
+                    headers.clear()
+                    extGroup = null
                 }
-                val url = lines.getOrNull(j)?.trim()
-                if (!url.isNullOrEmpty() && !url.startsWith("#")) {
-                    val channel = parseExtInf(line, appendHeaders(url, headers), extGroup)
-                    channels.add(channel)
-                    i = j + 1
-                    continue
+                extinf == null || line.isBlank() -> Unit
+                line.startsWith("#EXTGRP:", ignoreCase = true) ->
+                    extGroup = line.substringAfter(':').trim().ifBlank { null }
+                line.startsWith("#EXTVLCOPT:", ignoreCase = true) ->
+                    parseVlcOption(line)?.let { (key, value) -> headers[key] = value }
+                line.startsWith("#KODIPROP:", ignoreCase = true) -> headers.putAll(parseKodiProperty(line))
+                line.startsWith('#') -> Unit
+                else -> {
+                    channels.add(parseExtInf(extinf!!, appendHeaders(line, headers), extGroup))
+                    extinf = null
                 }
             }
-            i++
         }
 
         return groupChannels(channels)
@@ -78,7 +65,11 @@ object M3uParser {
             epgId = attrs["tvg-id"] ?: "",
             isAdult = isAdultContent(name, url, group, attrs["tvg-name"].orEmpty()),
             frameRate = parseFrameRate(attrs),
-            contentType = ChannelContentType.TV
+            contentType = when {
+                url.substringBefore('|').contains("/movie/", true) -> ChannelContentType.MOVIE
+                url.substringBefore('|').contains("/series/", true) -> ChannelContentType.SERIES
+                else -> ChannelContentType.TV
+            }
         )
     }
 

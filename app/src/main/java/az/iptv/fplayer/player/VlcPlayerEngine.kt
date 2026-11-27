@@ -15,7 +15,7 @@ class VlcPlayerEngine(context: Context) : PlayerEngine {
 
     override fun init(surfaceView: SurfaceView) = Unit
 
-    override fun play(url: String) {
+    override fun play(url: String, startPositionMs: Long) {
         listener?.onStateChanged(
             PlaybackState.Error("VLC kütüphanesi eklenmemiş. ExoPlayer'a geçin.")
         )

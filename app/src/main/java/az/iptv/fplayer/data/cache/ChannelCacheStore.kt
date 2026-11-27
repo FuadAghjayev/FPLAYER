@@ -102,6 +102,7 @@ class ChannelCacheStore(context: Context) {
                     .put(KEY_FRAME_RATE, channel.frameRate.toDouble())
                     .put(KEY_RATING, channel.rating.toDouble())
                     .put(KEY_CONTENT_TYPE, channel.contentType.name)
+                    .put("seriesId", channel.seriesId)
             )
         }
     }
@@ -134,7 +135,8 @@ class ChannelCacheStore(context: Context) {
                     frameRate = obj.optDouble(KEY_FRAME_RATE, 0.0).toFloat(),
                     rating = obj.optDouble(KEY_RATING, 0.0).toFloat(),
                     contentType = obj.optString(KEY_CONTENT_TYPE, ChannelContentType.TV.name)
-                        .toChannelContentType()
+                        .toChannelContentType(),
+                    seriesId = obj.optInt("seriesId", -1).takeIf { it >= 0 }
                 )
             )
         }

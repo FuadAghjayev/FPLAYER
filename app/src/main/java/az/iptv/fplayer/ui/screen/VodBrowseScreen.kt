@@ -22,6 +22,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +35,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +57,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import az.iptv.fplayer.data.model.Channel
 import az.iptv.fplayer.data.model.ChannelGroup
+import az.iptv.fplayer.data.model.formatWatchPosition
 import az.iptv.fplayer.ui.component.ChannelPoster
 import az.iptv.fplayer.ui.component.RatingBadge
 import az.iptv.fplayer.ui.theme.Accent
@@ -54,6 +72,16 @@ import az.iptv.fplayer.ui.theme.Accent
 fun VodBrowseOverlay(
     title: String,
     rows: List<ChannelGroup>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searchLabel: String,
+    clearSearchLabel: String,
+    searchFocusRequester: FocusRequester,
+    onSearchFocusChanged: (Boolean) -> Unit,
+    onSearchFinished: () -> Unit,
+    resumeLabel: String,
+    episodesLabel: String,
+    focusedResumeMs: Long,
     currentChannel: Channel?,
     focusedRow: Int,
     focusedCol: Int,
@@ -82,11 +110,17 @@ fun VodBrowseOverlay(
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            VodSearchBar(query, onQueryChange, searchLabel, clearSearchLabel, searchFocusRequester,
+                onSearchFocusChanged, onSearchFinished)
             VodHeroSection(
                 sectionTitle = title,
                 channel = focusedChannel,
                 isPlaying = focusedChannel != null && focusedChannel.stableKey == currentChannel?.stableKey,
-                watchLabel = watchLabel,
+                watchLabel = when {
+                    focusedChannel?.seriesId != null -> episodesLabel
+                    focusedResumeMs >= 5_000 -> "$resumeLabel · ${formatWatchPosition(focusedResumeMs)}"
+                    else -> watchLabel
+                },
                 nowPlayingLabel = nowPlayingLabel,
                 emptyLabel = emptyLabel
             )
@@ -115,6 +149,64 @@ fun VodBrowseOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VodSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    label: String,
+    clearLabel: String,
+    focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    onFinished: () -> Unit
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun finish() { keyboard?.hide(); onFinished() }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, top = 18.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        BasicTextField(
+            value = query,
+            onValueChange = { onQueryChange(it.take(120)) },
+            singleLine = true,
+            textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+            cursorBrush = SolidColor(Accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { finish() }),
+            modifier = Modifier.weight(1f).focusRequester(focusRequester)
+                .onFocusChanged { onFocusChanged(it.isFocused); if (it.isFocused) keyboard?.show() }
+                .onPreviewKeyEvent {
+                    if (it.type == KeyEventType.KeyDown &&
+                        (it.key == Key.DirectionDown || it.key == Key.Back || it.key == Key.Enter || it.key == Key.NumPadEnter)) {
+                        finish()
+                        true
+                    } else false
+                }
+                .semantics { contentDescription = label }
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            decorationBox = { field ->
+                Box {
+                    if (query.isBlank()) Text(label, color = Color(0xFF9AA6B4), fontSize = 16.sp)
+                    field()
+                }
+            }
+        )
+        if (query.isNotEmpty()) {
+            Text(
+                "×", color = Accent, fontSize = 26.sp,
+                modifier = Modifier.semantics { contentDescription = clearLabel }
+                    .onFocusChanged { onFocusChanged(it.isFocused) }
+                    .clickable { onQueryChange(""); focusRequester.requestFocus() }
+                    .padding(8.dp)
+            )
         }
     }
 }
