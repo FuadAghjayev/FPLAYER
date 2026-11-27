@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -62,16 +63,21 @@ class AppPreferences(private val context: Context) {
         private val KEY_FIX_1080I = stringPreferencesKey("fix_1080i")
     }
 
-    // Pleylist JSON-u yalnız özü dəyişəndə təhlil olunur və əsas axında deyil:
-    // hər hansı ayar yazısı (məs. son kanal) əvvəllər UI axınında JSON parse edirdi
-    val playlists: Flow<List<PlaylistProfile>> = context.dataStore.data
+    // Filter before parsing: unrelated preference writes must not deserialize every playlist.
+    private val profileData = context.dataStore.data.map { prefs ->
+        val keys = listOf(KEY_PLAYLISTS_JSON, KEY_ACTIVE_PLAYLIST_ID, KEY_PLAYLIST_TYPE,
+            KEY_M3U_URL, KEY_XTREAM_SERVER, KEY_XTREAM_USER, KEY_XTREAM_PASS)
+        preferencesOf(*keys.mapNotNull { key -> prefs[key]?.let { key to it } }.toTypedArray())
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    val playlists: Flow<List<PlaylistProfile>> = profileData
         .map { readProfiles(it) }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
     val activePlaylistId: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[KEY_ACTIVE_PLAYLIST_ID].orEmpty()
     }
-    val activePlaylist: Flow<PlaylistProfile?> = context.dataStore.data
+    val activePlaylist: Flow<PlaylistProfile?> = profileData
         .map { prefs ->
             val profiles = readProfiles(prefs)
             val activeId = prefs[KEY_ACTIVE_PLAYLIST_ID]
