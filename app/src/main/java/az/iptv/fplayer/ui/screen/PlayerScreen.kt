@@ -156,6 +156,7 @@ fun PlayerScreen(
     // qurulub dərhal söküləcək və açılışda codec iki dəfə başladılacaqdı
     val playbackReady = loadedPlaybackSettings != null
     val showFps by vm.showFps.collectAsState()
+    val compactChannelInfo by vm.compactChannelInfo.collectAsState()
     val playlists by vm.playlists.collectAsState()
     val activePlaylist by vm.activePlaylist.collectAsState()
     val watchHistory by vm.watchHistory.collectAsState()
@@ -512,12 +513,12 @@ fun PlayerScreen(
     }
 
     // OSD göstəriləndə fokus mövcud pill-ə düşür; trek siyahısı dəyişəndə düzəldilir
-    LaunchedEffect(osdVisible, mediaTracks) {
+    LaunchedEffect(osdVisible, mediaTracks, compactChannelInfo) {
         if (osdVisible) {
             osdFocusedTrackOption = when {
-                osdFocusedTrackOption == 1 && mediaTracks.subtitleTracks.isNotEmpty() -> 1
+                !compactChannelInfo && osdFocusedTrackOption == 1 && mediaTracks.subtitleTracks.isNotEmpty() -> 1
                 mediaTracks.audioTracks.isNotEmpty() -> 0
-                mediaTracks.subtitleTracks.isNotEmpty() -> 1
+                !compactChannelInfo && mediaTracks.subtitleTracks.isNotEmpty() -> 1
                 else -> -1
             }
         } else {
@@ -869,7 +870,7 @@ fun PlayerScreen(
                                 }
                             } else if (osdVisible && osdFocusedTrackOption >= 0) {
                                 // OSD açıqdır: sağ düymə subtitr pill-inə keçir
-                                if (mediaTracks.subtitleTracks.isNotEmpty()) {
+                                if (!compactChannelInfo && mediaTracks.subtitleTracks.isNotEmpty()) {
                                     osdFocusedTrackOption = 1
                                 }
                                 vm.showOsd()
@@ -1212,6 +1213,7 @@ fun PlayerScreen(
             bufferingLabel = t.loading,
             offlineLabel = t.off,
             showFps = showFps && !playbackSettings.tunneledPlayback,
+            compactMode = compactChannelInfo,
             focusedTrackOption = osdFocusedTrackOption,
             modifier = Modifier
                 .align(Alignment.BottomCenter)

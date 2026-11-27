@@ -72,8 +72,8 @@ private val OsdBarShape = RoundedCornerShape(16.dp)
 private val OsdChipShape = RoundedCornerShape(7.dp)
 private val OsdTextDim = Color(0xFF9AA6B2)
 private val OsdTextSoft = Color(0xFFD7DEE6)
-private val OsdSurfaceTop = Color(0xF2131A24)
-private val OsdSurfaceBottom = Color(0xF6070A10)
+private val OsdSurfaceTop = Color(0xB8131A24)
+private val OsdSurfaceBottom = Color(0xC7070A10)
 private val OsdInnerFill = Color(0x0FFFFFFF)
 private val OsdHairline = Color(0x1AFFFFFF)
 private val LiveRed = Color(0xFFFF4D5E)
@@ -100,6 +100,7 @@ fun ChannelInfoOsd(
     offlineLabel: String = "OFF",
     showFps: Boolean = true,
     focusedTrackOption: Int = -1,
+    compactMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
@@ -115,6 +116,11 @@ fun ChannelInfoOsd(
         modifier = modifier
     ) {
         channel ?: return@AnimatedVisibility
+
+        if (compactMode) {
+            CompactChannelCard(channel, videoInfo, mediaTracks, audioLabel, focusedTrackOption)
+            return@AnimatedVisibility
+        }
 
         // Use an actual timestamp: HH:mm can stay equal and suppress all progress/date updates.
         val nowMs by produceState(initialValue = System.currentTimeMillis()) {
@@ -183,14 +189,14 @@ fun ChannelInfoOsd(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.BottomCenter
         ) {
-            val barWidth = (maxWidth * 0.86f)
-                .coerceIn(520.dp, 1120.dp)
-                .coerceAtMost(maxWidth - 24.dp)
+            val barWidth = (maxWidth * 0.78f)
+                .coerceIn(460.dp, 960.dp)
+                .coerceAtMost((maxWidth - 24.dp).coerceAtLeast(0.dp))
             val compact = barWidth < 620.dp
 
             Column(
                 modifier = Modifier
-                    .padding(bottom = if (compact) 16.dp else 26.dp)
+                    .padding(bottom = if (compact) 14.dp else 20.dp)
                     .width(barWidth)
                     .clip(OsdBarShape)
                     .background(
@@ -225,14 +231,14 @@ fun ChannelInfoOsd(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 74.dp)
-                        .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 11.dp),
+                        .heightIn(min = 64.dp)
+                        .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
                 ) {
                     ChannelLogo(
                         logoUrl = channel.logoUrl,
-                        size = if (compact) 42 else 52,
+                        size = if (compact) 36 else 44,
                         backgroundColor = OsdInnerFill,
                         borderColor = Color.White.copy(alpha = 0.16f),
                         placeholderColor = OsdTextSoft
@@ -247,7 +253,7 @@ fun ChannelInfoOsd(
                         Text(
                             text = channel.name,
                             color = Color.White,
-                            fontSize = if (compact) 18.sp else 21.sp,
+                            fontSize = if (compact) 17.sp else 19.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -278,7 +284,7 @@ fun ChannelInfoOsd(
                         Text(
                             text = clock,
                             color = Color.White,
-                            fontSize = if (compact) 22.sp else 26.sp,
+                            fontSize = if (compact) 20.sp else 23.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1
                         )
@@ -297,11 +303,11 @@ fun ChannelInfoOsd(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 12.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(OsdInnerFill)
-                            .padding(horizontal = 11.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -357,7 +363,7 @@ fun ChannelInfoOsd(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(7.dp))
 
                 Box(
                     modifier = Modifier
@@ -370,8 +376,8 @@ fun ChannelInfoOsd(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -396,6 +402,78 @@ fun ChannelInfoOsd(
                         selectedAudioLabel, selectedSubtitleLabel, audioLabel, subtitlesLabel,
                         extraAudioCount, focusedTrackOption
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactChannelCard(
+    channel: Channel,
+    videoInfo: VideoInfo,
+    mediaTracks: MediaTracks,
+    audioLabel: String,
+    focusedTrackOption: Int
+) {
+    val selectedAudio = mediaTracks.audioTracks.firstOrNull { it.selected }
+        ?: mediaTracks.audioTracks.firstOrNull()
+    val resolution = if (videoInfo.width > 0 && videoInfo.height > 0) {
+        "${videoInfo.width}×${videoInfo.height}"
+    } else {
+        videoInfo.label.ifBlank { "--" }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        val cardWidth = (maxWidth * 0.56f)
+            .coerceIn(300.dp, 680.dp)
+            .coerceAtMost((maxWidth - 24.dp).coerceAtLeast(0.dp))
+        Row(
+            modifier = Modifier
+                .padding(bottom = 16.dp)
+                .width(cardWidth)
+                .clip(OsdBarShape)
+                .background(Brush.verticalGradient(listOf(OsdSurfaceTop, OsdSurfaceBottom)))
+                .border(1.dp, OsdHairline, OsdBarShape)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ChannelLogo(
+                logoUrl = channel.logoUrl,
+                size = 36,
+                backgroundColor = OsdInnerFill,
+                borderColor = OsdHairline,
+                placeholderColor = OsdTextSoft
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = channel.name,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    OsdInfoPill(resolution)
+                    if (selectedAudio != null) {
+                        val focused = focusedTrackOption == 0
+                        MediaTrackPill(
+                            label = audioLabel,
+                            value = selectedAudio.label,
+                            extraCount = (mediaTracks.audioTracks.size - 1).coerceAtLeast(0),
+                            focused = focused,
+                            icon = { SpeakerIcon(if (focused) Color(0xFF14161A) else OsdTextSoft) }
+                        )
+                    }
                 }
             }
         }

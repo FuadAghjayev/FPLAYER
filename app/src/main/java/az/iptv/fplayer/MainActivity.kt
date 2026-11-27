@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -164,6 +165,13 @@ private fun SplashScreen(
                 modifier = Modifier.size(96.dp)
             )
             Spacer(Modifier.height(18.dp))
+            Text(
+                text = stringResource(R.string.app_name),
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = "Kanallar yüklənir...",
                 color = Color.White,

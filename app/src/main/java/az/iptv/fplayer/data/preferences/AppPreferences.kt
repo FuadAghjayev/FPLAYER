@@ -57,6 +57,7 @@ class AppPreferences(private val context: Context) {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
         private val KEY_SHOW_FPS = stringPreferencesKey("show_fps")
+        private val KEY_COMPACT_CHANNEL_INFO = stringPreferencesKey("compact_channel_info")
         private val KEY_FRAME_RATE_MATCHING = stringPreferencesKey("frame_rate_matching")
         private val KEY_RAW_AUDIO_CONVERT = stringPreferencesKey("raw_audio_convert")
         private val KEY_TUNNELED_PLAYBACK = stringPreferencesKey("tunneled_playback")
@@ -103,6 +104,7 @@ class AppPreferences(private val context: Context) {
         it[KEY_FAVORITE_CHANNELS] ?: emptySet()
     }
     val showFps: Flow<Boolean> = context.dataStore.data.map { it[KEY_SHOW_FPS] != "false" }
+    val compactChannelInfo: Flow<Boolean> = context.dataStore.data.map { it[KEY_COMPACT_CHANNEL_INFO] == "true" }
     val frameRateMatching: Flow<Boolean> = context.dataStore.data.map { it[KEY_FRAME_RATE_MATCHING] == "true" }
     val rawAudioConvert: Flow<Boolean> = context.dataStore.data.map { it[KEY_RAW_AUDIO_CONVERT] == "true" }
     val tunneledPlayback: Flow<Boolean> = context.dataStore.data.map { it[KEY_TUNNELED_PLAYBACK] == "true" }
@@ -189,6 +191,7 @@ class AppPreferences(private val context: Context) {
             .name
     }
     suspend fun setShowFps(enabled: Boolean) = context.dataStore.edit { it[KEY_SHOW_FPS] = enabled.toString() }
+    suspend fun setCompactChannelInfo(enabled: Boolean) = context.dataStore.edit { it[KEY_COMPACT_CHANNEL_INFO] = enabled.toString() }
     suspend fun setFrameRateMatching(enabled: Boolean) = context.dataStore.edit { it[KEY_FRAME_RATE_MATCHING] = enabled.toString() }
     suspend fun setRawAudioConvert(enabled: Boolean) = context.dataStore.edit { it[KEY_RAW_AUDIO_CONVERT] = enabled.toString() }
     suspend fun setTunneledPlayback(enabled: Boolean) = context.dataStore.edit { it[KEY_TUNNELED_PLAYBACK] = enabled.toString() }

@@ -3,6 +3,7 @@
 package az.iptv.fplayer.ui.screen
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +53,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -63,6 +66,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import az.iptv.fplayer.BuildConfig
+import az.iptv.fplayer.R
 import az.iptv.fplayer.data.preferences.AppLanguage
 import az.iptv.fplayer.data.preferences.AppPreferences
 import az.iptv.fplayer.data.preferences.AppThemeMode
@@ -84,9 +88,9 @@ private enum class SourceTab { M3U, XTREAM }
 private enum class MenuSection { PLAYLISTS, SOURCE, PLAYBACK, APPEARANCE, ABOUT }
 
 // ── Menyu dizayn tokenləri: qara panel + nazik cizgi + kəhrəba vurğu ────────────
-private val MenuCardShape = RoundedCornerShape(10.dp)
+private val MenuCardShape = RoundedCornerShape(16.dp)
 private val MenuChipShape = RoundedCornerShape(9.dp)
-private val MenuPanelShape = RoundedCornerShape(14.dp)
+private val MenuPanelShape = RoundedCornerShape(20.dp)
 private val MenuRailBg = Color(0xF5080B10)
 private val MenuSurface = Color(0xB3121820)
 private val MenuSurfaceRaised = Color(0xE61A2331)
@@ -97,7 +101,7 @@ private val MenuTextBody = Color(0xFFD3DBE3)
 private val MenuOnFocus = Color(0xFF0A0E13)
 
 private fun sectionLabel(section: MenuSection, t: AppTexts): String = when (section) {
-    MenuSection.PLAYLISTS -> t.playlists
+    MenuSection.PLAYLISTS -> t.home
     MenuSection.SOURCE -> t.playlistSource
     MenuSection.PLAYBACK -> t.playbackSettings
     MenuSection.APPEARANCE -> t.appearance
@@ -105,7 +109,7 @@ private fun sectionLabel(section: MenuSection, t: AppTexts): String = when (sect
 }
 
 private fun sectionHint(section: MenuSection, t: AppTexts): String = when (section) {
-    MenuSection.PLAYLISTS -> t.playlistsHint
+    MenuSection.PLAYLISTS -> t.homeHint
     MenuSection.SOURCE -> t.playlistSubtitle
     MenuSection.PLAYBACK -> t.playbackHint
     MenuSection.APPEARANCE -> t.appearanceHint
@@ -113,7 +117,7 @@ private fun sectionHint(section: MenuSection, t: AppTexts): String = when (secti
 }
 
 private fun sectionGlyph(section: MenuSection): String = when (section) {
-    MenuSection.PLAYLISTS -> "≡"
+    MenuSection.PLAYLISTS -> "⌂"
     MenuSection.SOURCE -> "+"
     MenuSection.PLAYBACK -> "▶"
     MenuSection.APPEARANCE -> "◐"
@@ -131,6 +135,7 @@ fun AddPlaylistScreen(
     val activePlaylist by vm.activePlaylist.collectAsState()
     val language by vm.appLanguage.collectAsState()
     val themeMode by vm.appThemeMode.collectAsState()
+    val compactChannelInfo by vm.compactChannelInfo.collectAsState()
     val audioDecoderMode by vm.audioDecoderMode.collectAsState()
     val playbackSettings by vm.playbackSettings.collectAsState()
     val showFps by vm.showFps.collectAsState()
@@ -251,7 +256,7 @@ fun AddPlaylistScreen(
                     onBackToPlayer = { onBackToPlayer?.invoke() },
                     focusRequester = navFocus,
                     modifier = Modifier
-                        .width(232.dp)
+                        .width(216.dp)
                         .fillMaxHeight()
                 )
             } else {
@@ -276,30 +281,47 @@ fun AddPlaylistScreen(
                         vertical = if (isWide) 28.dp else 18.dp
                     )
             ) {
-                SectionHeader(
+                if (section != MenuSection.PLAYLISTS) SectionHeader(
                     title = sectionLabel(section, t),
                     hint = sectionHint(section, t)
                 )
                 Spacer(Modifier.height(20.dp))
 
                 when (section) {
-                    MenuSection.PLAYLISTS -> PlaylistsSection(
-                        texts = t,
-                        playlists = playlists,
-                        activePlaylistId = activePlaylist?.id,
-                        canAddPlaylist = playlists.size < AppPreferences.MAX_PLAYLISTS,
-                        columns = if (isWide) 2 else 1,
-                        onSwitch = ::switchProfile,
-                        onEdit = { profile ->
-                            editProfile(profile)
-                            section = MenuSection.SOURCE
-                        },
-                        onDelete = ::deleteProfile,
-                        onAdd = {
-                            clearForm()
-                            section = MenuSection.SOURCE
-                        }
-                    )
+                    MenuSection.PLAYLISTS -> Column(verticalArrangement = Arrangement.spacedBy(26.dp)) {
+                        PlaylistHomeHero(
+                            texts = t,
+                            activePlaylist = activePlaylist,
+                            playlistCount = playlists.size,
+                            isLoading = isLoading,
+                            onWatch = {
+                                activePlaylist?.let { profile ->
+                                    if (canReturnToPlayer) onBackToPlayer?.invoke() else switchProfile(profile)
+                                }
+                            },
+                            onAdd = {
+                                clearForm()
+                                section = MenuSection.SOURCE
+                            }
+                        )
+                        PlaylistsSection(
+                            texts = t,
+                            playlists = playlists,
+                            activePlaylistId = activePlaylist?.id,
+                            canAddPlaylist = playlists.size < AppPreferences.MAX_PLAYLISTS,
+                            columns = if (isWide) 2 else 1,
+                            onSwitch = ::switchProfile,
+                            onEdit = { profile ->
+                                editProfile(profile)
+                                section = MenuSection.SOURCE
+                            },
+                            onDelete = ::deleteProfile,
+                            onAdd = {
+                                clearForm()
+                                section = MenuSection.SOURCE
+                            }
+                        )
+                    }
 
                     MenuSection.SOURCE -> SourceSection(
                         texts = t,
@@ -342,7 +364,9 @@ fun AddPlaylistScreen(
                         texts = t,
                         language = language,
                         themeMode = themeMode,
+                        compactChannelInfo = compactChannelInfo,
                         onLanguage = vm::setLanguage,
+                        onCompactChannelInfo = vm::setCompactChannelInfo,
                         onTheme = vm::setThemeMode
                     )
 
@@ -597,15 +621,15 @@ private fun BrandMark(logoSize: Int, compact: Boolean) {
         FPlayerLogo(size = logoSize)
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = "FTV",
+                text = stringResource(R.string.app_name),
                 color = Color.White,
-                fontSize = if (compact) 15.sp else 18.sp,
+                fontSize = if (compact) 16.sp else 19.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 2.sp,
+                letterSpacing = 0.5.sp,
                 maxLines = 1
             )
             Text(
-                text = "LIVE TV",
+                text = "TV & CINEMA",
                 color = Accent.copy(alpha = 0.85f),
                 fontSize = if (compact) 8.sp else 9.sp,
                 fontWeight = FontWeight.Bold,
@@ -618,17 +642,11 @@ private fun BrandMark(logoSize: Int, compact: Boolean) {
 
 @Composable
 private fun FPlayerLogo(size: Int, modifier: Modifier = Modifier) {
-    val logoShape = RoundedCornerShape((size / 4).dp)
-    Box(
-        modifier = modifier
-            .size(size.dp)
-            .clip(logoShape)
-            .background(Brush.verticalGradient(listOf(Color(0xFF1A2230), Color(0xFF0A0E13))))
-            .border(1.dp, MenuHairlineStrong, logoShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text("F", color = Accent, fontSize = (size * 0.5f).sp, fontWeight = FontWeight.Black)
-    }
+    Image(
+        painter = painterResource(R.drawable.ic_fplayer_logo),
+        contentDescription = null,
+        modifier = modifier.size(size.dp)
+    )
 }
 
 // ── Ümumi hissələr ────────────────────────────────────────────────────────────
@@ -964,23 +982,12 @@ private fun PlaylistsSection(
         }
 
         if (playlists.isEmpty()) {
-            MenuPanel(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = texts.welcomeSetup,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = texts.playlistLimit,
-                    color = MenuTextDim,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp
-                )
-                Spacer(Modifier.height(14.dp))
-                PrimaryButton(label = texts.addPlaylist, enabled = true, onClick = onAdd)
-            }
+            Text(
+                text = texts.welcomeSetup,
+                color = MenuTextDim,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
         } else {
             playlists.chunked(columns.coerceAtLeast(1)).forEach { rowItems ->
                 Row(
@@ -1045,7 +1052,7 @@ private fun PlaylistCard(
             )
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(13.dp)
+            .padding(17.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Box(
@@ -1520,7 +1527,9 @@ private fun AppearanceSection(
     texts: AppTexts,
     language: String,
     themeMode: String,
+    compactChannelInfo: Boolean,
     onLanguage: (AppLanguage) -> Unit,
+    onCompactChannelInfo: (Boolean) -> Unit,
     onTheme: (AppThemeMode) -> Unit
 ) {
     Column(
@@ -1570,6 +1579,16 @@ private fun AppearanceSection(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        Box(Modifier.fillMaxWidth().height(1.dp).background(MenuHairline))
+        ToggleRow(
+            label = texts.compactChannelInfo,
+            hint = texts.compactChannelInfoHint,
+            checked = compactChannelInfo,
+            onLabel = texts.on,
+            offLabel = texts.off,
+            onToggle = { onCompactChannelInfo(!compactChannelInfo) }
+        )
     }
 }
 
@@ -1593,7 +1612,7 @@ private fun AboutSection(
                 FPlayerLogo(size = 58)
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "FTV LIVE TV",
+                        text = stringResource(R.string.app_name),
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Black,

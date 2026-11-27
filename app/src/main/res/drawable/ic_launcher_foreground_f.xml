@@ -4,8 +4,13 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Sadə F hərfi (adaptive icon foreground) -->
+    <path
+        android:fillColor="#FFE2A0"
+        android:pathData="M26,31 L40,31 L58,70 L49,81 Z" />
     <path
         android:fillColor="#FFC247"
-        android:pathData="M40,32 L72,32 L72,43 L51,43 L51,53 L68,53 L68,64 L51,64 L51,80 L40,80 Z" />
+        android:pathData="M68,31 L82,31 L60,81 L49,81 Z" />
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M47,30 L64,40 L47,50 Z" />
 </vector>

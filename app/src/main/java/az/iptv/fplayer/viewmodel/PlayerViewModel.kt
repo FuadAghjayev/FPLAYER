@@ -230,6 +230,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val showFps: StateFlow<Boolean> = prefs.showFps
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
+    val compactChannelInfo: StateFlow<Boolean> = prefs.compactChannelInfo
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     // Yalnız yadda saxlanmış dəyərlərdən qurulur: ilk emissiya artıq real ayarlardır.
     // null — ayarlar hələ oxunmayıb. Əvvəllər ilk kadrda standart ayarlarla mühərrik
     // qurulur, bir an sonra real ayarlar gələndə ExoPlayer və səth yenidən yaradılırdı.
@@ -618,6 +621,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setShowFps(enabled: Boolean) = viewModelScope.launch { prefs.setShowFps(enabled) }
+    fun setCompactChannelInfo(enabled: Boolean) = viewModelScope.launch { prefs.setCompactChannelInfo(enabled) }
     fun setFrameRateMatching(enabled: Boolean) = viewModelScope.launch { prefs.setFrameRateMatching(enabled) }
     fun setRawAudioConvert(enabled: Boolean) = viewModelScope.launch { prefs.setRawAudioConvert(enabled) }
     fun setTunneledPlayback(enabled: Boolean) = viewModelScope.launch { prefs.setTunneledPlayback(enabled) }
