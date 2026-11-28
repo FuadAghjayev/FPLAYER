@@ -626,8 +626,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun setRawAudioConvert(enabled: Boolean) = viewModelScope.launch { prefs.setRawAudioConvert(enabled) }
     fun setTunneledPlayback(enabled: Boolean) = viewModelScope.launch { prefs.setTunneledPlayback(enabled) }
     fun setFix1080i(enabled: Boolean) = viewModelScope.launch { prefs.setFix1080i(enabled) }
-    fun toggleSidebar() { _sidebarVisible.value = !_sidebarVisible.value }
-    fun showSidebar() { _sidebarVisible.value = true }
+    fun toggleSidebar() { if (_sidebarVisible.value) hideSidebar() else showSidebar() }
+    fun showSidebar() {
+        hideOsd()
+        _sidebarVisible.value = true
+    }
     fun hideSidebar() {
         _sidebarVisible.value = false
         cancelProgramPrefetch()

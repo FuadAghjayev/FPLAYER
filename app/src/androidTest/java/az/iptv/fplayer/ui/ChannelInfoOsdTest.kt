@@ -5,14 +5,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,17 +40,36 @@ class ChannelInfoOsdTest {
     @Test fun compactCardKeepsAudioSubtitlesAndMetadataVisible() {
         showCard(compact = true)
         for (label in listOf("World News HD", "LIVE", "1920×1080", "ENGLISH", "Off")) {
-            compose.onNodeWithText(label).assertIsDisplayed()
+            compose.onNodeWithText(label, substring = true).assertIsDisplayed()
         }
+        compose.onNodeWithTag("channel-info-card").assertHeightIsEqualTo(92.dp)
         savePreview("osd-compact.png")
     }
 
-    @Test fun wideCardShowsProgramDescriptionAndTechnicalDetails() {
+    @Test fun minimalCardShowsProgramAndKeepsDescriptionOutOfTheInfobar() {
         showCard()
-        for (label in listOf("World News HD", "Evening report", "Today's stories from around the world.", "50 FPS")) {
-            compose.onNodeWithText(label).assertIsDisplayed()
+        for (label in listOf("World News HD", "Evening report", "50 FPS")) {
+            compose.onNodeWithText(label, substring = true).assertIsDisplayed()
         }
+        compose.onNodeWithText("Today's stories from around the world.").assertDoesNotExist()
+        compose.onNodeWithTag("channel-info-card")
+            .assertHeightIsEqualTo(104.dp).assertWidthIsEqualTo(460.dp)
         savePreview("osd-wide.png")
+    }
+
+    @Test fun lateEpgWithLongTitleAndDescriptionNeverResizesCard() {
+        val program = mutableStateOf<ProgramInfo?>(null)
+        showCard(program = program)
+        compose.onNodeWithTag("channel-info-card")
+            .assertHeightIsEqualTo(104.dp).assertWidthIsEqualTo(460.dp)
+        val title = "A very long program title ".repeat(30)
+        compose.runOnIdle {
+            val now = System.currentTimeMillis() / 1000L
+            program.value = ProgramInfo(title, "Long description ".repeat(100), "20:00", "21:00", now - 1800, now + 1800)
+        }
+        compose.onNodeWithText(title).assertIsDisplayed()
+        compose.onNodeWithTag("channel-info-card")
+            .assertHeightIsEqualTo(104.dp).assertWidthIsEqualTo(460.dp)
     }
 
     @Test fun pausedMovieIsLabelledPausedInsteadOfLive() {
@@ -57,7 +81,8 @@ class ChannelInfoOsdTest {
     private fun showCard(
         compact: Boolean = false,
         state: PlaybackState = PlaybackState.Playing,
-        contentType: ChannelContentType = ChannelContentType.TV
+        contentType: ChannelContentType = ChannelContentType.TV,
+        program: State<ProgramInfo?>? = null
     ) {
         val now = System.currentTimeMillis() / 1000L
         compose.setContent {
@@ -72,14 +97,14 @@ class ChannelInfoOsdTest {
                                 audioTracks = listOf(MediaTrackOption("en", "ENGLISH", true), MediaTrackOption("az", "AZ")),
                                 subtitleTracks = listOf(MediaTrackOption("cc", "ENGLISH"))
                             ),
-                            programInfo = ProgramInfo(
+                            programInfo = if (program != null) program.value else ProgramInfo(
                                 "Evening report", "Today's stories from around the world.", "20:00", "21:00",
                                 now - 1800, now + 1800
                             ),
                             playbackState = state,
                             channelIndex = 12,
                             totalChannels = 128,
-                            focusedTrackOption = 0
+                            compactMode = compact
                         )
                     }
                 }

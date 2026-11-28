@@ -4,7 +4,8 @@ import android.app.Activity
 import android.os.SystemClock
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,6 +66,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -327,8 +331,6 @@ fun PlayerScreen(
     }
     var focusedRecentIndex by remember { mutableIntStateOf(0) }
     var focusedAudioTrackIndex by remember { mutableIntStateOf(0) }
-    // OSD açıq olanda dil/subtitr pill-ləri arasında fokus: 0 = dil, 1 = subtitr, -1 = yoxdur
-    var osdFocusedTrackOption by remember { mutableIntStateOf(-1) }
     var vodBrowserVisible by remember { mutableStateOf(false) }
     var vodSearchFocused by remember { mutableStateOf(false) }
     val vodSearchRequester = remember { FocusRequester() }
@@ -340,8 +342,6 @@ fun PlayerScreen(
     var exitHintVisible by remember { mutableStateOf(false) }
     var pendingExitOnSelectRelease by remember { mutableStateOf(false) }
     var lastExitBackAt by remember { mutableStateOf(0L) }
-    var leftPressCount by remember { mutableIntStateOf(0) }
-    var lastLeftPressAt by remember { mutableStateOf(0L) }
 
     fun closeApp() {
         saveCurrentPlayback()
@@ -353,7 +353,6 @@ fun PlayerScreen(
     }
 
     fun openPlaylistMenu() {
-        leftPressCount = 0
         channelOnlyGuideVisible = false
         recentOverlayVisible = false
         mediaOptionsVisible = false
@@ -512,19 +511,7 @@ fun PlayerScreen(
         }
     }
 
-    // OSD göstəriləndə fokus mövcud pill-ə düşür; trek siyahısı dəyişəndə düzəldilir
-    LaunchedEffect(osdVisible, mediaTracks, compactChannelInfo) {
-        if (osdVisible) {
-            osdFocusedTrackOption = when {
-                !compactChannelInfo && osdFocusedTrackOption == 1 && mediaTracks.subtitleTracks.isNotEmpty() -> 1
-                mediaTracks.audioTracks.isNotEmpty() -> 0
-                !compactChannelInfo && mediaTracks.subtitleTracks.isNotEmpty() -> 1
-                else -> -1
-            }
-        } else {
-            osdFocusedTrackOption = -1
-        }
-    }
+    // The infobar is passive. Track selection belongs to the explicit media menu.
 
     LaunchedEffect(audioTrackPanelVisible, mediaTracks.audioTracks) {
         if (audioTrackPanelVisible) {
@@ -791,7 +778,6 @@ fun PlayerScreen(
                     when (event.key) {
                         Key.DirectionLeft -> {
                             if (selectorVisible) {
-                                leftPressCount = 0
                                 if (channelOnlyGuideVisible) {
                                     channelOnlyGuideVisible = false
                                     focusedGroupIndex = preferredGuideIndex
@@ -812,23 +798,11 @@ fun PlayerScreen(
                                         SelectorPane.CONTENT_TYPES -> Unit
                                     }
                                 }
-                            } else if (osdVisible && osdFocusedTrackOption >= 0) {
-                                // OSD açıqdır: sol düymə dil pill-inə keçir
-                                if (mediaTracks.audioTracks.isNotEmpty()) {
-                                    osdFocusedTrackOption = 0
-                                }
-                                vm.showOsd()
                             } else {
-                                val now = System.currentTimeMillis()
-                                leftPressCount = if (now - lastLeftPressAt <= 1400L) leftPressCount + 1 else 1
-                                lastLeftPressAt = now
-                                if (leftPressCount >= 3) {
-                                    openPlaylistMenu()
-                                    return@onPreviewKeyEvent true
-                                }
-                                channelOnlyGuideVisible = false
+                                recentOverlayVisible = false
                                 focusCurrentChannelCategory()
-                                selectorPane = SelectorPane.GROUPS
+                                channelOnlyGuideVisible = true
+                                selectorPane = SelectorPane.CHANNELS
                                 vm.showSidebar()
                             }
                             true
@@ -868,12 +842,10 @@ fun PlayerScreen(
                                         }
                                     }
                                 }
-                            } else if (osdVisible && osdFocusedTrackOption >= 0) {
-                                // OSD açıqdır: sağ düymə subtitr pill-inə keçir
-                                if (!compactChannelInfo && mediaTracks.subtitleTracks.isNotEmpty()) {
-                                    osdFocusedTrackOption = 1
-                                }
-                                vm.showOsd()
+                            } else if (osdVisible && hasSelectableMediaTracks(mediaTracks)) {
+                                focusedMediaOption = if (mediaTracks.audioTracks.isNotEmpty()) 0 else 1
+                                mediaOptionsVisible = true
+                                vm.hideOsd()
                             } else {
                                 val recentList = recentChannels.take(10)
                                 if (!osdVisible && recentList.isNotEmpty()) {
@@ -993,36 +965,6 @@ fun PlayerScreen(
                                     }
                                 }
                                 true
-                            } else if (osdVisible && osdFocusedTrackOption >= 0) {
-                                // OSD açıqdır: OK fokuslanan pill üzrə seçim edir
-                                if (osdFocusedTrackOption == 0) {
-                                    if (mediaTracks.audioTracks.size > 2) {
-                                        focusedAudioTrackIndex = mediaTracks.audioTracks
-                                            .indexOfFirst { it.selected }
-                                            .takeIf { it >= 0 }
-                                            ?: 0
-                                        audioTrackPanelVisible = true
-                                    } else {
-                                        changeSelectedMediaTrack(
-                                            mediaTracks = mediaTracks,
-                                            focusedMediaOption = 0,
-                                            delta = 1,
-                                            onAudioTrack = engine::selectAudioTrack,
-                                            onSubtitleTrack = engine::selectSubtitleTrack
-                                        )
-                                        vm.showOsd()
-                                    }
-                                } else {
-                                    changeSelectedMediaTrack(
-                                        mediaTracks = mediaTracks,
-                                        focusedMediaOption = 1,
-                                        delta = 1,
-                                        onAudioTrack = engine::selectAudioTrack,
-                                        onSubtitleTrack = engine::selectSubtitleTrack
-                                    )
-                                    vm.showOsd()
-                                }
-                                true
                             } else {
                                 recentOverlayVisible = false
                                 mediaOptionsVisible = false
@@ -1059,7 +1001,8 @@ fun PlayerScreen(
             }
     ) {
         val isWide = maxWidth > 700.dp
-        val guideWidth = if (isWide) (maxWidth * 0.76f).coerceIn(700.dp, 1000.dp) else maxWidth * 0.98f
+        val guideWidth = (if (isWide) (maxWidth * 0.66f).coerceIn(560.dp, 760.dp) else maxWidth * 0.98f)
+            .coerceAtMost(maxWidth)
         // Kateqoriya sütununda gəzərkən sağ paneldə həmin kateqoriyanın kanalları önizlənir
         val previewCategory = guideCategories.getOrNull(focusedGroupIndex)
             ?.takeIf { selectorVisible && !channelOnlyGuideVisible && selectorPane == SelectorPane.GROUPS }
@@ -1102,14 +1045,8 @@ fun PlayerScreen(
 
         AnimatedVisibility(
             visible = selectorVisible,
-            enter = fadeIn(tween(220)) + slideInHorizontally(
-                animationSpec = tween(260, easing = FastOutSlowInEasing),
-                initialOffsetX = { -it / 12 }
-            ),
-            exit = fadeOut(tween(160)) + slideOutHorizontally(
-                animationSpec = tween(200, easing = FastOutSlowInEasing),
-                targetOffsetX = { -it / 12 }
-            ),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(10f)
@@ -1132,6 +1069,10 @@ fun PlayerScreen(
                 focusedChannelIndex = focusedChannelIndex,
                 focusedPane = if (channelOnlyGuideVisible) SelectorPane.CHANNELS else selectorPane,
                 guideWidth = guideWidth,
+                panelModifier = Modifier.animateEnterExit(
+                    enter = slideInHorizontally(tween(220, easing = LinearOutSlowInEasing)) { -it / 10 },
+                    exit = slideOutHorizontally(tween(150)) { -it / 10 }
+                ),
                 channelsOnly = channelOnlyGuideVisible,
                 isLoading = loadState is LoadState.Loading,
                 categoriesLabel = t.categories,
@@ -1214,7 +1155,6 @@ fun PlayerScreen(
             offlineLabel = t.off,
             showFps = showFps && !playbackSettings.tunneledPlayback,
             compactMode = compactChannelInfo,
-            focusedTrackOption = osdFocusedTrackOption,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .zIndex(5f)
@@ -1599,6 +1539,7 @@ private fun ReceiverGuideOverlay(
     focusedChannelIndex: Int,
     focusedPane: SelectorPane,
     guideWidth: androidx.compose.ui.unit.Dp,
+    panelModifier: Modifier = Modifier,
     channelsOnly: Boolean = false,
     isLoading: Boolean,
     categoriesLabel: String,
@@ -1616,21 +1557,27 @@ private fun ReceiverGuideOverlay(
     onCategoryClick: (GuideCategoryItem) -> Unit,
     onChannelClick: (Channel) -> Unit
 ) {
-    val panelWidth = if (channelsOnly) (guideWidth * 0.55f).coerceIn(420.dp, 560.dp) else guideWidth
-    val railWidth = if (guideWidth >= 900.dp) 118.dp else 104.dp
-    val groupWidth = if (guideWidth >= 1000.dp) 290.dp else 244.dp
+    val panelWidth by animateDpAsState(
+        targetValue = if (channelsOnly) 340.dp.coerceAtMost(guideWidth) else guideWidth,
+        animationSpec = tween(200, easing = LinearOutSlowInEasing), label = "guideWidth"
+    )
+    val railWidth = 72.dp
+    val groupWidth = (guideWidth * 0.30f).coerceIn(140.dp, 220.dp)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (channelsOnly) Color(0x33000000) else Color(0x73000000)),
+            .testTag("channel-guide")
+            .background(Color(0x18000000)),
         contentAlignment = Alignment.CenterStart
     ) {
         Row(
-            modifier = Modifier
+            modifier = panelModifier
                 .width(panelWidth)
                 .fillMaxHeight()
-                .background(Color(0xF510141B))
+                .testTag(if (channelsOnly) "channel-list-panel" else "channel-categories-panel")
+                .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
+                .background(Color(0xDD090B0F))
         ) {
             if (!channelsOnly) {
                 ContentTypeColumn(
@@ -1649,8 +1596,8 @@ private fun ReceiverGuideOverlay(
                     modifier = Modifier
                         .width(railWidth)
                         .fillMaxHeight()
-                        .background(Color(0xF50B0E14))
-                        .padding(horizontal = 8.dp)
+                        .background(Color(0x30000000))
+                        .padding(horizontal = 6.dp)
                 )
 
                 ReceiverCategoryColumn(
@@ -2048,194 +1995,58 @@ private fun ReceiverChannelRow(
     onClick: () -> Unit,
     programInfo: ProgramInfo? = null
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    val accent = Accent
+    val shape = RoundedCornerShape(4.dp)
+    val foreground = if (isFocused) Color(0xFF14161A) else Color(0xFFE8ECEF)
+    val secondary = if (isFocused) Color(0xA614161A) else Color(0xFF99A2AD)
     val isVod = channel.contentType != ChannelContentType.TV
     val program = programInfo?.takeIf { !isVod && it.title.isNotBlank() }
-    val progress = program?.progress()
-    val rowHeight = if (isVod) 72.dp else 64.dp
-
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp, horizontal = 2.dp)
-            .height(rowHeight)
+            .padding(vertical = 1.dp)
+            .height(52.dp)
+            .testTag("channel-row-${channel.stableKey}")
+            .semantics { selected = isFocused }
             .clip(shape)
-            .background(
-                when {
-                    isFocused -> accent.copy(alpha = 0.95f)
-                    isPlaying -> Color(0x24FFFFFF)
-                    else -> Color(0x0DFFFFFF)
-                }
-            )
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = when {
-                    isFocused -> accent
-                    isPlaying -> accent.copy(alpha = 0.45f)
-                    else -> Color(0x15FFFFFF)
-                },
-                shape = shape
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.CenterStart
+            .background(when {
+                isFocused -> Color(0xFFE8E8E8)
+                isPlaying -> Color(0x26505050)
+                else -> Color.Transparent
+            })
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Oxudulan kanal sol kənardakı incə vurğu zolağı ilə işarələnir (play ikonu əvəzinə)
-        if (isPlaying && !isFocused) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .width(4.dp)
-                    .fillMaxHeight(0.58f)
-                    .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
-                    .background(accent)
+        Text(
+            index.toString(), color = if (isPlaying && !isFocused) Accent else secondary,
+            fontSize = 10.sp, maxLines = 1, modifier = Modifier.width(24.dp)
+        )
+        if (isVod) {
+            ChannelPoster(channel.logoUrl, channel.name, Modifier.size(30.dp))
+        } else {
+            ChannelLogo(
+                channel.logoUrl, size = 28, backgroundColor = Color.Transparent,
+                borderColor = Color.Transparent, placeholderColor = foreground
             )
         }
-
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = index.toString(),
-                color = when {
-                    isFocused -> Color(0xFF14161A)
-                    isPlaying -> accent
-                    else -> Color(0xFF8A95A5)
-                },
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.width(32.dp)
+                channel.name, color = foreground, fontSize = 14.sp,
+                fontWeight = if (isFocused || isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
             )
-
-            Box(
-                modifier = Modifier
-                    .size(if (isVod) 40.dp else 40.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (isFocused) Color(0x2E14161A) else Color(0x1EFFFFFF))
-                    .border(1.dp, Color(0x15FFFFFF), RoundedCornerShape(9.dp))
-            ) {
-                if (isVod) {
-                    ChannelPoster(
-                        posterUrl = channel.logoUrl,
-                        name = channel.name,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    ChannelLogo(channel.logoUrl, size = 40)
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = channel.name,
-                    color = when {
-                        isFocused -> Color(0xFF14161A)
-                        isPlaying -> Color.White
-                        else -> Color(0xFFE8ECEF)
-                    },
-                    fontSize = 15.sp,
-                    fontWeight = if (isFocused || isPlaying) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (program != null) {
-                    // Hər kanal üçün cari EPG proqramı: saat aralığı + verilişin adı
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        if (program.timeRange.isNotBlank()) {
-                            Text(
-                                text = program.timeRange,
-                                color = if (isFocused) Color(0xB014161A) else accent.copy(alpha = 0.85f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                        Text(
-                            text = program.title,
-                            color = if (isFocused) Color(0x9914161A) else Color(0xFF9AA9BA),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isVod && channel.rating > 0f) {
-                            RatingBadge(rating = channel.rating, compact = true, onDark = !isFocused)
-                        }
-                        Text(
-                            text = channel.group.ifBlank { groupFallbackLabel },
-                            color = when {
-                                isFocused -> Color(0x7914161A)
-                                else -> Color(0xFF7A8A9A)
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // EPG gedişat halqası əvəzinə kompakt sütun: proqram irəliləyişi
-            if (progress != null) {
-                Box(
-                    modifier = Modifier
-                        .width(52.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(if (isFocused) Color(0x3314161A) else Color(0x26FFFFFF))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(progress.coerceIn(0.02f, 1f))
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(if (isFocused) Color(0xE614161A) else accent.copy(alpha = 0.9f))
-                    )
-                }
-            }
-
-            if (isAdultLocked) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0x2D000000)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "🔒",
-                        fontSize = 12.sp
-                    )
-                }
-            }
-
-            if (channel.isFavorite) {
-                Text(
-                    text = "★",
-                    color = if (isFocused) Color(0xFF14161A) else accent,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Black
-                )
-            }
+            Text(
+                program?.let { listOf(it.timeRange, it.title).filter(String::isNotBlank).joinToString(" · ") }
+                    ?: channel.group.ifBlank { groupFallbackLabel },
+                color = secondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (isAdultLocked || channel.isFavorite || isPlaying) {
+            Text(
+                when { isAdultLocked -> "🔒"; channel.isFavorite -> "★"; else -> "▶" },
+                color = if (isFocused) foreground else Accent, fontSize = 11.sp
+            )
         }
     }
 }

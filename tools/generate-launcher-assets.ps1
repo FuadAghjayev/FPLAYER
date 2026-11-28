@@ -56,9 +56,9 @@ function Save-Banner([string]$Path) {
     Draw-BrandMark $graphics 0.9 17 38
     $white = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#F5F7FA'))
     $amber = [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml('#FFC247'))
-    $title = [System.Drawing.Font]::new('Segoe UI', 31, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    $title = [System.Drawing.Font]::new('Segoe UI', 28, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
     $subtitle = [System.Drawing.Font]::new('Segoe UI', 11, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-    $graphics.DrawString('Veyzuno', $title, $white, 112, 64)
+    $graphics.DrawString('premiumtv', $title, $white, 108, 64)
     $graphics.DrawString('TV & CINEMA', $subtitle, $amber, 115, 108)
     $background.Dispose()
     $line.Dispose()
@@ -80,5 +80,5 @@ foreach ($entry in $icons.GetEnumerator()) {
     Save-LauncherIcon "app/src/main/res/$($entry.Key)/ic_fplayer_launcher.png" $entry.Value
 }
 Save-Banner 'app/src/main/res/drawable-nodpi/ic_fplayer_tv_banner.png'
-Save-LauncherIcon 'output/branding/veyzuno-icon.png' 512
-Save-Banner 'output/branding/veyzuno-tv-banner.png'
+Save-LauncherIcon 'output/branding/premiumtv-icon.png' 512
+Save-Banner 'output/branding/premiumtv-tv-banner.png'
